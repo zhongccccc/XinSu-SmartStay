@@ -87,15 +87,18 @@ class BoardLock:
         self._reader.start()
 
     def _loop(self):
-        while not self._stop and self._fd is not None:
+        while not self._stop:
+            fd = self._fd          # 本地取一次：close() 会把它置 None
+            if fd is None:
+                break
             try:
-                r, _, _ = select.select([self._fd], [], [], 0.3)
+                r, _, _ = select.select([fd], [], [], 0.3)
             except (OSError, ValueError):
                 break
             if not r:
                 continue
             try:
-                data = os.read(self._fd, 4096)
+                data = os.read(fd, 4096)
             except (BlockingIOError, OSError):
                 continue
             if not data:
@@ -118,7 +121,7 @@ class BoardLock:
         elif kind == "ACK" and len(parts) >= 3:
             cmd, status = parts[1].upper(), parts[2].upper()
             detail = "|".join(parts[3:])
-            self._ack[cmd] = (status == "OK", detail)
+            self._ack[cmd] = (status == "OK", detail, time.time())
             self._evt.set()
         elif kind == "EVT" and len(parts) >= 2:
             evt = parts[1].upper()
@@ -135,35 +138,61 @@ class BoardLock:
     def _send(self, args):
         if self._fd is None:
             return False
+        line = (("zk " + args).strip() + "\r\n").encode()
         try:
-            os.write(self._fd, ("zk " + args + "\r").encode())
+            # 板子的控制台在我们发数据时可能正在输出（心跳/事件），
+            # 直接发会丢掉开头几个字节（实测 "zk issue..." 变成 "ssue..."）。
+            # 先发一个空行把它唤醒，稍等，再发真正的命令。
+            os.write(self._fd, b"\r\n")
+            time.sleep(0.12)
+            os.write(self._fd, line)
             return True
         except OSError as e:
             self.log("[lock] 写串口失败: %s" % e)
             self.close()
             return False
 
-    def _wait_ack(self, cmd, timeout):
+    def _wait_ack(self, cmd, timeout, since=0.0):
         end = time.time() + timeout
         while time.time() < end:
-            if cmd in self._ack:
-                return self._ack.pop(cmd)
-            self._evt.wait(0.15)
+            got = self._ack.pop(cmd, None)
+            if got:
+                ok, detail = got[0], got[1]
+                ts = got[2] if len(got) > 2 else 0.0
+                if ts >= since:          # 只认本次发送之后的应答
+                    return ok, detail
+                # 早于本次发送 -> 是滞留的旧应答，丢掉继续等
+            self._evt.wait(0.08)
         return False, "板子无应答（超时）"
 
     def _call(self, args, ack, timeout):
-        """先清旧应答再发送，避免把刚到的 ACK 误清掉。"""
-        self._ack.pop(ack, None)
-        self._evt.clear()
-        if not self._send(args):
-            return False, "串口未打开"
-        return self._wait_ack(ack, timeout)
+        """先清旧应答再发送；超时重试一次（丢字节是这块板子的老毛病）。"""
+        for attempt in (1, 2):
+            self._ack.pop(ack, None)
+            self._evt.clear()
+            sent_at = time.time()
+            if not self._send(args):
+                return False, "串口未打开"
+            ok, detail = self._wait_ack(ack, timeout, since=sent_at - 0.05)
+            if ok:
+                return ok, detail
+            if attempt < 2:
+                self.log("[lock] %s 无应答，重试一次" % ack)
+        return False, detail
 
     # ---------- 对上层接口 ----------
     def ping(self, timeout=2.5):
         if not self.is_open and not self.open():
             return False, "串口打不开"
-        ok, detail = self._call("ping", "PING", timeout)
+        # 固件不支持 "zk ping"，用不带参数的 "zk"（返回 ZK|ACK|HELP|OK|型号）
+        ok, detail = self._call("", "HELP", timeout)
+        if not ok:
+            # 兼容支持 ping 的老固件
+            ok2, detail2 = self._call("ping", "PONG", 1.0)
+            if ok2:
+                self.online = True
+                self.firmware = detail2 or None
+                return True, detail2 or "pong"
         if ok:
             self.online = True
             self.firmware = detail or None
@@ -174,7 +203,7 @@ class BoardLock:
         if not self.is_open and not self.open():
             return False, "门锁板串口打不开"
         ok, detail = self._call("issue %s %s %s %d" % (room, code, card_uid or "-", ttl_min),
-                                "ISSUE", 4.0)
+                                "ISSUE", 8.0)
         if ok:
             self.online = True
         return ok, detail or ("已写入门锁" if ok else "失败")
@@ -182,7 +211,7 @@ class BoardLock:
     def open_door(self, room, method="kiosk"):
         if not self.is_open and not self.open():
             return False, "门锁板串口打不开"
-        ok, detail = self._call("open %s" % room, "OPEN", 4.0)
+        ok, detail = self._call("open %s" % room, "OPEN", 6.0)
         return ok, detail or ("开门指令已下发" if ok else "失败")
 
     def validate_code(self, pin):
@@ -190,7 +219,7 @@ class BoardLock:
         if not self.is_open and not self.open():
             return False, "门锁板串口打不开"
         self._code_result = None
-        ok, detail = self._call("code %s" % pin, "CODE", 4.0)
+        ok, detail = self._call("code %s" % pin, "CODE", 6.0)
         return ok, detail or ("校验通过" if ok else "校验失败")
 
     def revoke(self, room="all"):
@@ -201,7 +230,7 @@ class BoardLock:
             cmd = "revoke"
         else:
             cmd = "revoke %s" % room
-        ok, detail = self._call(cmd, "REVOKE", 3.0)
+        ok, detail = self._call(cmd, "REVOKE", 6.0)
         return ok, detail or ("凭证已作废" if ok else "失败")
 
     def status(self):

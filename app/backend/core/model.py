@@ -1,16 +1,36 @@
 # -*- coding: utf-8 -*-
 """入住状态机：待机 → 身份证 → 人脸 → 选房 → 支付 → 发卡 → 下发门锁 → 完成。"""
 import random
+import re
 import threading
 import time
 
 from ..config import CONF
 from .bus import BUS
 
-STEPS = ["idle", "ident", "face", "room", "pay", "card", "issue", "done"]
+import os as _os
+
+_LOG_FILE = _os.path.join(
+    _os.environ.get("ZHIKONG_HOME", "/opt/zhikong"), "logs", "backend.log")
+
+
+def log(msg):
+    """与主程序一致的日志：写文件 + 标准输出（防止 GC/线程里丢日志）。"""
+    line = "%s %s" % (time.strftime("%H:%M:%S"), msg)
+    try:
+        with open(_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+
+STEPS = ["idle", "ident", "face", "room", "phone", "pay", "issue", "done"]
 STEP_LABEL = {
-    "idle": "待机", "ident": "身份核验", "face": "人脸采集", "room": "选择房间",
-    "pay": "支付", "card": "发放房卡", "issue": "下发门锁", "done": "完成",
+    "idle": "待机", "ident": "身份核验", "face": "人脸采集", "room": "选择房间", "stay": "入住时间",
+    "phone": "手机号", "pay": "支付", "issue": "下发门锁", "done": "完成",
 }
 
 MOCK_GUESTS = [
@@ -29,6 +49,42 @@ class Controller:
         self.devices = devices
         self.audio = audio
         self.lock = lock
+        try:
+            from ..devices.notify import Notifier
+            self.notifier = Notifier(CONF, log=log)
+        except Exception as e:
+            self.notifier = None
+            log("[notify] 初始化失败: %s" % e)
+        # 端侧大模型 + 语音识别（懒加载，未配置时为 None）
+        self._chat_history = []
+        try:
+            from ..devices.llm import LocalLLM
+            c = CONF.get("llm") or {}
+            self.llm = LocalLLM(
+                model_path=c.get("model", ""),
+                server_bin=c.get("server_bin", ""),
+                port=int(c.get("port", 8090)),
+                threads=int(c.get("threads", 6)),
+                max_tokens=int(c.get("max_tokens", 120)),
+                log=log,
+            ) if c.get("model") else None
+        except Exception:
+            self.llm = None
+        try:
+            a = CONF.get("asr") or {}
+            engine = (a.get("engine") or "sensevoice").lower()
+            if engine == "sensevoice":
+                from ..devices.asr_sensevoice import SenseVoiceASR
+                self.asr = SenseVoiceASR(a.get("home", "/opt/asr-llm-tts"),
+                                         log=log, enabled=bool(a.get("enabled", True)))
+            else:
+                from ..devices.asr import LocalASR
+                self.asr = LocalASR(a.get("bin", ""), a.get("model", ""), log=log,
+                                    threads=int(a.get("threads", 6))) \
+                    if a.get("bin") else None
+        except Exception as e:
+            log("[asr] 初始化失败: %s" % e)
+            self.asr = None
         self._last_room = None
         self.last_card = None
         self._lk = threading.RLock()
@@ -41,9 +97,13 @@ class Controller:
             "face": None,
             "room": None,
             "price": 0,
+            "stay": None,          # {"checkin": "2026-11-29", "checkout": "...", "nights": 1}
+            "total": 0,
             "card_uid": None,
             "order_id": None,
             "lock_code": None,
+            "phone": None,
+            "sms_status": None,
             "msg": "",
             "started_at": None,
             "updated": time.time(),
@@ -79,13 +139,85 @@ class Controller:
 
     def _goto(self, step, msg="", **kw):
         with self._lk:
+            prev = self.state.get("step")
             self.state.update(kw)
             self.state["step"] = step
             self.state["step_label"] = STEP_LABEL.get(step, step)
             self.state["msg"] = msg
             self.state["updated"] = time.time()
+        # 摄像头很吃 CPU（整核），只在人脸步骤取流，其余时间休眠
+        self._camera_mode(step, prev)
         self._publish()
         return self.snapshot()
+
+    def _camera_mode(self, step, prev=None):
+        cam = getattr(self.devices, "camera", None) if getattr(self, "devices", None) else None
+        if cam is None:
+            return
+        try:
+            if step in ("face",) and getattr(cam, "paused", False):
+                threading.Thread(target=cam.resume, daemon=True, name="cam-resume").start()
+            elif step not in ("face",) and not getattr(cam, "paused", False):
+                cam.pause()
+        except Exception as e:
+            log("[camera] 切换取流失败: %s" % e)
+
+    def chat_stream(self, text):
+        """真正的流式大模型问答。
+
+        与 voice() 的区别：不在后端等整段生成完，而是一边生成一边把
+        每个字通过 SSE 推给界面。用户 1~2 秒就能看到第一个字。
+        """
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "id": None, "reply": "空问题"}
+        mid = "%d-%d" % (int(time.time() * 1000), random.randint(100, 999))
+
+        # 先查缓存：命中就直接回（本来就是模型产出的答案，只是复用）
+        try:
+            hit = self.db.cache_get(self._cache_key(text))
+        except Exception:
+            hit = None
+        if hit:
+            log("[llm] 命中缓存: %s" % text)
+            BUS.publish("chat_start", {"id": mid, "text": text})
+            BUS.publish("chat_chunk", {"id": mid, "piece": hit})
+            BUS.publish("chat_done", {"id": mid, "reply": hit, "cached": True})
+            self._say(hit)
+            return {"ok": True, "id": mid, "cached": True, "reply": hit}
+
+        if self.llm is None:
+            return {"ok": False, "id": mid, "reply": "大模型未就绪"}
+
+        BUS.publish("chat_start", {"id": mid, "text": text})
+
+        def _work():
+            full = ""
+            t0 = time.time()
+            try:
+                for piece in self.llm.ask_stream(text, self._chat_history):
+                    full += piece
+                    BUS.publish("chat_chunk", {"id": mid, "piece": piece})
+            except Exception as e:
+                log("[llm] 流式失败: %s" % e)
+            reply = self.llm._clean(full) if full else ""
+            if not reply:
+                reply = "这个问题我一时没想好，您换个说法再问我一次？"
+            try:
+                self.db.cache_put(self._cache_key(text), reply)
+            except Exception:
+                pass
+            self._chat_history.append({"user": text, "assistant": reply})
+            self._chat_history[:] = self._chat_history[-4:]
+            BUS.publish("chat_done", {"id": mid, "reply": reply,
+                                      "ms": int((time.time() - t0) * 1000)})
+            try:
+                self._say(reply)
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True, name="chat-stream").start()
+        return {"ok": True, "id": mid, "stream": True}
 
     def _say(self, text):
         if text:
@@ -178,46 +310,100 @@ class Controller:
         room = next((r for r in CONF["rooms"] if r["no"] == str(room_no)), None)
         if not room:
             return self.snapshot()
-        self._say("已选择房间，请扫描付款码支付")
-        return self._goto("pay", "请扫描付款码支付 ¥%d" % room["price"],
-                          room=room, price=room["price"])
+        self._say("已选择房间，请选择入住时间")
+        nights = int(CONF.get("stay", {}).get("default_nights", 1))
+        in_d, out_d = self._stay_dates(0, nights)
+        default_time = CONF.get("stay", {}).get("default_time", "14:00")
+        return self._goto("stay", "请选择入住日期、时间和住几晚",
+                          room=room, price=room["price"], total=room["price"] * nights,
+                          stay={"checkin": in_d, "checkin_time": default_time,
+                                "checkout": out_d, "checkout_time": "12:00",
+                                "nights": nights, "offset": 0})
+
+    @staticmethod
+    def _stay_dates(offset, nights):
+        """返回 (入住日期, 离店日期) 字符串，格式 YYYY-MM-DD。"""
+        from datetime import date, timedelta
+        d0 = date.today() + timedelta(days=int(offset or 0))
+        d1 = d0 + timedelta(days=max(1, int(nights or 1)))
+        return d0.strftime("%Y-%m-%d"), d1.strftime("%Y-%m-%d")
+
+    def set_stay(self, checkin_offset=0, nights=1, checkin_time=""):
+        """选择入住日期、具体时间、住几晚，算总价后进入手机号。"""
+        with self._lk:
+            if self.state["step"] != "stay":
+                return self.snapshot()
+            room = self.state.get("room") or {}
+        try:
+            offset = max(0, min(30, int(checkin_offset)))
+        except Exception:
+            offset = 0
+        try:
+            nights = max(1, min(30, int(nights)))
+        except Exception:
+            nights = 1
+        nightly = int(room.get("price") or 0)
+        total = nightly * nights
+        in_d, out_d = self._stay_dates(offset, nights)
+
+        # 入住时间：只接受 HH:MM，默认下午两点
+        t = (checkin_time or "").strip()
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+            t = CONF.get("stay", {}).get("default_time", "14:00")
+        out_t = CONF.get("stay", {}).get("checkout_time", "12:00")
+
+        self.db.audit("stay", {"checkin": in_d, "checkin_time": t,
+                               "checkout": out_d, "checkout_time": out_t,
+                               "nights": nights, "total": total})
+        self._say("入住 %s %s，住 %d 晚，请扫码支付" % (in_d[5:], t, nights))
+        return self._goto("phone", "请输入手机号，开门码将发送到该号码",
+                          stay={"checkin": in_d, "checkin_time": t,
+                                "checkout": out_d, "checkout_time": out_t,
+                                "nights": nights, "offset": offset},
+                          total=total)
+
+    def set_phone(self, phone):
+        """录入联系方式（手机号或邮箱），用于接收开门码；校验通过后进入支付。"""
+        from ..devices.notify import normalize_phone, valid_phone, valid_email, is_email, mask_contact
+        with self._lk:
+            if self.state["step"] != "phone":
+                return self.snapshot()
+        raw = (phone or "").strip()
+        if is_email(raw):
+            if not valid_email(raw):
+                return self.snapshot()
+            contact = raw
+        else:
+            contact = normalize_phone(raw)
+            if not valid_phone(contact):
+                return self.snapshot()
+        self.db.audit("contact", {"contact": mask_contact(contact),
+                                  "channel": "email" if is_email(contact) else "sms"})
+        room = self.state["room"] or {}
+        self._say("联系方式已登记，请扫描付款码支付")
+        amount = int(self.state.get("total") or (room.get("price") or 0))
+        return self._goto("pay", "请扫描付款码支付 ¥%d" % amount,
+                          phone=contact)
 
     def on_paycode(self, code):
-        """二维码识别器读到付款码。"""
+        """二维码识别器读到付款码。支付成功直接下发门锁凭证（不再经过写卡步骤）。"""
         with self._lk:
             if self.state["step"] != "pay":
                 return self.snapshot()
             room = self.state["room"]
         self.db.audit("pay", {"code": code[:4] + "****", "amount": room["price"]})
-        self._say("支付成功，请将房卡放在读卡区为您写卡")
-        snap = self._goto("card", "支付成功，请将房卡放在读卡区", card_uid=None)
-        threading.Thread(target=self._card_skip_after, args=(45,),
-                         daemon=True, name="card-timeout").start()
-        return snap
-
-    def _card_skip_after(self, seconds):
-        """房卡步骤超时自动放行（读卡器无响应时不阻塞入住）。"""
-        time.sleep(seconds)
-        with self._lk:
-            if self.state["step"] != "card":
-                return
-        self.on_card("-")
-
-    def on_card(self, uid):
-        """RFID 读卡器读到房卡 UID。
-
-        - 处在「房卡」步骤：绑定房卡并下发门锁权限
-        - 其它时候：当作「房卡开门」——用最先接的 USB 读卡器刷在住房卡开门
-        """
-        with self._lk:
-            if self.state["step"] != "card":
-                return self._card_unlock(uid)
-        self._say("房卡写入成功，正在为您下发门锁权限")
-        snap = self._goto("issue", "房卡写入成功：%s" % uid, card_uid=uid)
-        # 关键：界面只负责显示，真正的下发由后端自己触发，
-        # 否则前端停在"正在下发门锁凭证"不会有任何进展
+        self._say("支付成功，正在为您下发门锁权限")
+        snap = self._goto("issue", "支付成功，正在下发门锁凭证", card_uid=None)
         threading.Thread(target=self._auto_issue, daemon=True, name="auto-issue").start()
         return snap
+
+    def on_card(self, uid):
+        """RFID 读卡器读到卡片：一律当作「刷房卡退房」。
+
+        入住流程已不再写卡（客人用开门码开门），所以运行期刷到的卡
+        只可能是住客回来退房。
+        """
+        return self._card_unlock(uid)
 
     def _card_unlock(self, uid):
         """大堂一体机刷房卡：
@@ -273,7 +459,25 @@ class Controller:
             code = self.state.get("lock_code")
             room = self.state.get("room")
         if self.state["step"] == "issue" and code:
-            self._goto("done", "门锁未响应，凭证已生成（可人工门锁核验）", lock_code=code)
+            # 门锁没应答也要把订单和通知做完：客人手里得有码
+            with self._lk:
+                st = dict(self.state)
+            room_no = (st.get("room") or {}).get("no")
+            phone = st.get("phone")
+            sms = None
+            if phone and room_no:
+                sms = self._send_code_sms(phone, room_no, code)
+            oid = None
+            if room_no:
+                try:
+                    oid = self.db.create_order(
+                        st.get("guest"), st.get("idno"), room_no,
+                        st.get("price") or 0, st.get("card_uid"), code,
+                        {"lock": "no-response"}, phone=phone, sms_status=sms)
+                except Exception as e:
+                    self.db.audit("error", {"where": "order_fallback", "err": str(e)})
+            self._goto("done", "门锁未响应，凭证已生成（可人工门锁核验）",
+                       lock_code=code, order_id=oid, sms_status=sms)
             self._arm_idle()
             self._say("门锁未响应，开门码已生成，请到前台处理")
 
@@ -290,16 +494,42 @@ class Controller:
         code = "".join(random.choice(_d) for _ in range(6))
         self._last_room = st["room"]["no"]   # 退房时用来作废凭证
         ok, detail = self.lock.issue(st["room"]["no"], st["guest"], code, st["card_uid"], 24 * 60)
+        phone = st.get("phone")
+        sms_status = None
+        if ok and phone:
+            sms_status = self._send_code_sms(phone, st["room"]["no"], code)
         oid = self.db.create_order(st["guest"], st["idno"], st["room"]["no"], st["price"],
-                                   st["card_uid"], code, {"lock": detail})
+                                   st["card_uid"], code, {"lock": detail},
+                                   phone=phone, sms_status=sms_status)
         if ok:
             self._say("开门码已生成，祝您入住愉快")
-            self._goto("done", "开锁凭证已下发，祝您入住愉快", lock_code=code, order_id=oid)
+            self._goto("done", "开锁凭证已下发，祝您入住愉快", lock_code=code, order_id=oid,
+                       sms_status=sms_status)
             self._arm_idle()
             pass
         else:
             self._goto("issue", "门锁下发失败：%s" % detail, lock_code=code)
         return self.snapshot()
+
+    def _send_code_sms(self, phone, room, code):
+        """把开门码发给客人（邮箱走邮件，手机号走短信）；返回 'sent' / 'failed:原因'。"""
+        from ..devices.notify import mask_contact
+        try:
+            if self.notifier is None:
+                return "failed:通知通道未配置"
+            ok, detail, channel = self.notifier.send_code(
+                phone, room, code, guest=(self.state.get("guest") or ""))
+            self.db.audit("notify", {"contact": mask_contact(phone), "channel": channel,
+                                     "room": room, "ok": ok, "detail": str(detail)[:80]})
+            if ok:
+                return "sent"
+            # 通道没配好时不当作"失败"，界面提示会不同
+            if "未配置" in str(detail):
+                return "failed:通道未配置"
+            return "failed:%s" % str(detail)[:60]
+        except Exception as e:
+            self.db.audit("error", {"where": "notify", "err": str(e)})
+            return "failed:%s" % str(e)[:60]
 
     def cancel(self):
         # 退房/复位时把门锁板上的凭证作废（凭板子状态决定成败，不阻塞流程）
@@ -313,7 +543,7 @@ class Controller:
         self._say("已取消，欢迎再次使用")
         return self._goto("idle", "欢迎光临，请触摸屏幕开始入住",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
-                          order_id=None, lock_code=None, face=None)
+                          order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
 
     def find_order_by_code(self, pin):
         """按开门码找到对应的在住订单。"""
@@ -370,7 +600,7 @@ class Controller:
         self._say("退房成功，开门凭证已作废")
         return self._goto("idle", "退房完成，凭证已作废｜欢迎再次光临",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
-                          order_id=None, lock_code=None, face=None)
+                          order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
 
     def reset(self):
         """仅回待机，保留门锁凭证（"完成并返回"用）。"""
@@ -379,21 +609,21 @@ class Controller:
             code = self.state.get("lock_code")
         if room_no and code:
             digits = "，".join(str(code))
-            self._say("办理完成，请取走身份证和房卡，到房间输入开门码即可开锁")
+            self._say("办理完成，请取走身份证，到房间输入开门码即可开锁")
         else:
-            self._say("办理完成，请取走身份证和房卡，到房间输入开门码即可开锁")
+            self._say("办理完成，请取走身份证，到房间输入开门码即可开锁")
         return self._goto("idle", "办理完成｜请到房间用开门码或指纹开锁",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
-                          order_id=None, lock_code=None, face=None)
+                          order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
 
     # ---------- 返回（界面上的 ‹ 按钮）----------
     BACK_MAP = {
         "ident": "idle",
         "face": "ident",
         "room": "face",
-        "pay": "room",
-        "card": "pay",
-        "issue": "card",
+        "phone": "room",
+        "pay": "phone",
+        "issue": "pay",
         "done": "idle",
     }
 
@@ -406,7 +636,8 @@ class Controller:
             return self.snapshot()
 
         empty = dict(guest=None, idno=None, face=None, room=None, price=0,
-                     card_uid=None, lock_code=None, order_id=None)
+                     stay=None, total=0, card_uid=None, lock_code=None,
+                     order_id=None, phone=None, sms_status=None)
         if target == "idle":
             kw, msg = empty, "欢迎光临，请触摸屏幕开始入住"
         elif target == "ident":
@@ -415,7 +646,10 @@ class Controller:
             kw = dict(room=None, price=0, card_uid=None, lock_code=None, order_id=None)
             msg = "请正对摄像头"
         elif target == "room":
-            kw = dict(room=None, price=0, card_uid=None)
+            kw = dict(room=None, price=0, card_uid=None, stay=None, total=0)
+        elif target == "stay":
+            kw = dict(card_uid=None)
+            msg = "请选择入住日期和住几晚"
             msg = "请选择房间"
         elif target == "pay":
             kw = dict(card_uid=None)
@@ -443,10 +677,42 @@ class Controller:
             wid = self.db.create_workorder(room, action, "service")
             reply = "已为您呼叫服务：%s，工单号 %d，预计 8 分钟送达" % (action, wid)
         elif kind == "查询":
-            reply = self._query(action)
+            # 查询类问题交给端侧大模型自然回答（固定话术只作兜底）
+            reply = None
+            ck = self._cache_key(text)
+            try:
+                reply = self.db.cache_get(ck)          # 命中缓存：秒回
+            except Exception:
+                reply = None
+            if reply:
+                log("[llm] 命中缓存: %s" % text)
+            elif self.llm is not None:
+                ok, ans = self._ask_llm_bounded(text, 45.0)
+                if ok and ans:
+                    reply = ans
+                    self._chat_history.append({"user": text, "assistant": ans})
+                    self._chat_history[:] = self._chat_history[-4:]
+            if not reply:
+                reply = self._query(action)
         else:
-            reply = "抱歉，我还没有学会这个指令，您可以试试：送拖鞋、开灯、退房时间"
-            action = "unknown"
+            # 规则没命中 —— 交给端侧大模型自由回答
+            reply, action, kind = None, "chat", "chat"
+            ck2 = self._cache_key(text)
+            try:
+                reply = self.db.cache_get(ck2)
+            except Exception:
+                reply = None
+            if reply:
+                log("[llm] 命中缓存: %s" % text)
+            elif self.llm is not None:
+                ok, ans = self._ask_llm_bounded(text, 45.0)
+                if ok and ans:
+                    reply = ans
+                    self._chat_history.append({"user": text, "assistant": ans})
+                    self._chat_history[:] = self._chat_history[-4:]
+            if not reply:
+                reply = "这个我暂时答不上来，您可以直接问我：早餐在哪、几点退房、健身房在哪、或者让我开灯、送水"
+                action = "unknown"
         self._say(reply)
         self.db.audit("voice", {"text": text, "reply": reply})
         # 带唯一 id：HTTP 返回和 SSE 推送是同一条消息，前端按 id 去重，
@@ -454,6 +720,54 @@ class Controller:
         mid = "%d-%d" % (int(time.time() * 1000), random.randint(100, 999))
         BUS.publish("voice", {"id": mid, "text": text, "reply": reply, "room": room})
         return {"id": mid, "reply": reply, "action": action, "kind": kind, "room": room}
+
+    def listen(self, seconds=4.0):
+        """按一下说话：麦克风录音 -> whisper 识别 -> 走 voice() 回复。"""
+        if self.asr is None or not self.asr.available():
+            return {"ok": False, "text": "", "reply": "语音识别还没准备好",
+                    "action": None, "kind": "asr"}
+        ok, text = self.asr.listen(seconds)
+        if not ok:
+            return {"ok": False, "text": "", "reply": text, "action": None, "kind": "asr"}
+        r = self.voice(text, (self.state.get("room") or {}).get("no"))
+        r["ok"] = True
+        r["text"] = text
+        return r
+
+
+
+    def _ask_llm_bounded(self, text, timeout=10.0):
+        """调大模型，最多等 timeout 秒；超时返回 (False, None)。
+        后台线程会继续跑完并把答案写进缓存，下次问就秒回。"""
+        import threading as _th
+        box = {}
+
+        def _work():
+            try:
+                ok, ans = self.llm.ask(text, history=self._chat_history)
+                box['r'] = (ok, ans)
+                if ok and ans:
+                    try:
+                        self.db.cache_put(self._cache_key(text), ans)
+                    except Exception:
+                        pass
+            except Exception as e:
+                box['r'] = (False, str(e))
+
+        t = _th.Thread(target=_work, daemon=True, name="llm-ask")
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            log("[llm] 超过 %.0fs 未完成，先回固定话术（后台继续生成）" % timeout)
+            return False, None
+        return box.get('r', (False, None))
+
+    @staticmethod
+    def _cache_key(text):
+        """问题归一化：去掉空白和标点，避免同一句话换个标点就查不到。"""
+        import re as _re
+        t = _re.sub(r"[\s，。？！,.?!~、；;：:]+", "", str(text or ""))
+        return t.strip().lower()
 
     def _route(self, text):
         from ..config import VOICE_COMMANDS

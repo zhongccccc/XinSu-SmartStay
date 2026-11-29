@@ -63,6 +63,9 @@ class HomeBoard:
         self._buf = b""
         self._buffer_text = ""
         self._lock = threading.Lock()
+        self._commanding = False   # 兼容旧字段
+        self._rxbuf = b""          # 持续读到的原始字节
+        self._rx_lock = threading.Lock()
         self._stop = False
         self._thread = None
         self._last_probe = 0.0
@@ -83,7 +86,7 @@ class HomeBoard:
         if self._fd is None:
             return False
         try:
-            os.write(self._fd, (text + "\r").encode())
+            os.write(self._fd, (text + "\r\n").encode())   # 这版固件按 LF 断行
             return True
         except OSError:
             self._close()
@@ -98,24 +101,29 @@ class HomeBoard:
             self._fd = None
 
     def _read(self, seconds):
-        if self._fd is None:
-            return ""
         out = b""
         end = time.time() + seconds
         while time.time() < end:
+            # 本地取一次 fd：另一个线程 close() 会把它置 None，
+            # 直接用 self._fd 会抛 "NoneType cannot be interpreted as an integer"
+            fd = self._fd
+            if fd is None:
+                break
             try:
-                r, _, _ = select.select([self._fd], [], [], 0.1)
+                r, _, _ = select.select([fd], [], [], 0.1)
             except (OSError, ValueError):
                 break
             if r:
                 try:
-                    chunk = os.read(self._fd, 8192)
+                    chunk = os.read(fd, 8192)
                 except BlockingIOError:
                     chunk = b""
                 except OSError:
                     break
                 if chunk:
                     out += chunk
+                    with self._rx_lock:
+                        self._rxbuf += chunk
         return out.decode("utf-8", "ignore")
 
     # ---------------- 发现 ----------------
@@ -157,16 +165,58 @@ class HomeBoard:
         return False
 
     # ---------------- 命令 ----------------
-    def command(self, text, wait=1.6):
-        with self._lock:
-            if self._fd is None:
-                if not self.discover():
+    def command(self, text, wait=1.6, retry=1):
+        """发命令并读应答。
+
+        这块板子和门锁板一样会丢开头字节（实测 zh light on 有时被吞掉），
+        所以先发一个空行唤醒、稍等再发；应答为空就重试一次。
+        """
+        last = ""
+        self._commanding = True
+        try:
+            return self._command_locked(text, wait, retry)
+        finally:
+            self._commanding = False
+
+    def _command_locked(self, text, wait=1.6, retry=1):
+        """发命令后只从接收缓冲里取应答，不直接读串口
+        （后台线程一直在读，保证板子的 printf 不会堵住）。"""
+        want = None
+        t = text.split()
+        if len(t) >= 2:
+            want = ("ZH|ACK|" + t[1].upper()).encode()
+        last = ""
+        for attempt in range(retry + 1):
+            with self._lock:
+                if self._fd is None:
+                    if not self.discover():
+                        return ""
+                with self._rx_lock:
+                    self._rxbuf = b""          # 清掉旧数据
+                try:
+                    os.write(self._fd, b"\r\n")
+                except OSError:
+                    self._close()
                     return ""
-            self._read(0.05)
-            if not self._write(text):
-                self.online = False
-                return ""
-            return self._read(wait)
+                time.sleep(0.1)
+                if not self._write(text):
+                    self.online = False
+                    return ""
+            end = time.time() + wait
+            buf = b""
+            while time.time() < end:
+                with self._rx_lock:
+                    if self._rxbuf:
+                        buf += self._rxbuf
+                        self._rxbuf = b""
+                if want is None:
+                    if b"ZH|" in buf:
+                        return buf.decode("utf-8", "ignore")
+                elif want in buf:
+                    return buf.decode("utf-8", "ignore")
+                time.sleep(0.04)
+            last = buf.decode("utf-8", "ignore")
+        return last
 
     def ping(self, wait=1.4):
         if self.sim:
@@ -201,7 +251,17 @@ class HomeBoard:
         if self.sim:
             self.data["light"] = 1 if on else 0
             return True
-        ok = "ZH|ACK|LIGHT" in self.command("zh light %s" % ("on" if on else "off"), 2.0)
+        ok = "ZH|ACK|LIGHT" in self.command("zh light %s" % ("on" if on else "off"), 1.2)
+        if not ok:
+            # ACK 丢了不代表没执行（USB 链路会丢字节）：查板子上报的状态确认
+            time.sleep(0.5)
+            try:
+                self.read_env()
+            except Exception:
+                pass
+            ok = (self.data.get("light") == (1 if on else 0))
+            if ok:
+                self.log("[home] 灯光 ACK 丢失，但状态已确认")
         if ok:
             self.data["light"] = 1 if on else 0
         return ok
@@ -209,12 +269,26 @@ class HomeBoard:
     def fan(self, duty):
         if isinstance(duty, bool):
             duty = 60 if duty else 0
+        duty = int(duty)
+        # 关风扇必须用 duty=1 而不是 0：
+        # 固件收到 0 会 IoTPwmStop，引脚拉高后四线风扇反而全速转。
+        wire = 1 if duty <= 0 else duty
         if self.sim:
-            self.data["fan"] = int(duty)
+            self.data["fan"] = 0 if duty <= 0 else duty
             return True
-        ok = "ZH|ACK|FAN" in self.command("zh fan %d" % int(duty), 2.0)
+        ok = "ZH|ACK|FAN" in self.command("zh fan %d" % wire, 1.2)
+        if not ok:
+            time.sleep(0.5)
+            try:
+                self.read_env()
+            except Exception:
+                pass
+            got = int(self.data.get("fan") or 0)
+            ok = (got == wire) or (duty <= 0 and got <= 1)
+            if ok:
+                self.log("[home] 风扇 ACK 丢失，但状态已确认")
         if ok:
-            self.data["fan"] = int(duty)
+            self.data["fan"] = 0 if duty <= 0 else duty
         return ok
 
     def apply_mode(self, mode):
@@ -301,8 +375,8 @@ class HomeBoard:
                         self._parse(line.strip("\r "))
 
                 # 30 秒没心跳 → 认为掉线，重连探测
-                if time.time() - last_rx > 30:
-                    self.log("[home] 30 秒无心跳，重新探测")
+                if time.time() - last_rx > 90:
+                    self.log("[home] 90 秒无心跳，重新探测")
                     self.online = False
                     self._close()
                     last_rx = time.time()

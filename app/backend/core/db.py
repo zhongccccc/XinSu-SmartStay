@@ -23,6 +23,8 @@ class DB:
             c.executescript(
                 """
                 PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS llm_cache (
+                    q TEXT PRIMARY KEY, answer TEXT, ts REAL);
                 CREATE TABLE IF NOT EXISTS orders(
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     guest TEXT, idno TEXT, room TEXT, price INTEGER,
@@ -38,16 +40,23 @@ class DB:
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
                 """
             )
+            # 老库补列：入住时录入的手机号（用于接收开门码）
+            cols = [r[1] for r in c.execute("PRAGMA table_info(orders)")]
+            if "phone" not in cols:
+                c.execute("ALTER TABLE orders ADD COLUMN phone TEXT")
+            if "sms_status" not in cols:
+                c.execute("ALTER TABLE orders ADD COLUMN sms_status TEXT")
             c.commit()
 
     # ---------- 订单 ----------
-    def create_order(self, guest, idno, room, price, card_uid, lock_code, payload=None):
+    def create_order(self, guest, idno, room, price, card_uid, lock_code, payload=None,
+                     phone=None, sms_status=None):
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO orders(guest,idno,room,price,card_uid,lock_code,checkin_at,status,payload)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO orders(guest,idno,room,price,card_uid,lock_code,checkin_at,status,"
+                "payload,phone,sms_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (guest, idno, room, price, card_uid, lock_code, time.time(), "inhouse",
-                 json.dumps(payload or {}, ensure_ascii=False)))
+                 json.dumps(payload or {}, ensure_ascii=False), phone, sms_status))
             self._conn.commit()
             return cur.lastrowid
 
@@ -61,6 +70,16 @@ class DB:
         """把卡号写到订单上（门锁板首刷绑定时用）。"""
         cur = self._conn.cursor()
         cur.execute("UPDATE orders SET card_uid=? WHERE id=?", (uid, order_id))
+        self._conn.commit()
+
+    def cache_get(self, q):
+        row = self._conn.execute("SELECT answer FROM llm_cache WHERE q=?", (q,)).fetchone()
+        return row[0] if row else None
+
+    def cache_put(self, q, answer):
+        self._conn.execute(
+            "INSERT OR REPLACE INTO llm_cache(q, answer, ts) VALUES(?,?,?)",
+            (q, answer, time.time()))
         self._conn.commit()
 
     def inhouse_orders(self):

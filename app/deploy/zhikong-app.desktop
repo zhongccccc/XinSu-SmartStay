@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=芯宿·智控
+Name[en]=Xinsu Smart Control
+GenericName=自助入住一体机
+Comment=基于 RISC-V 的智慧酒店自助入住与语音智控终端
+Comment[en]=RISC-V smart hotel self check-in kiosk
+Exec=/opt/zhikong/app/scripts/app_launch.sh
+Icon=/opt/zhikong/app/assets/zhikong.png
+Terminal=false
+Categories=Utility;Office;
+StartupNotify=true
+StartupWMClass=chromium-browser

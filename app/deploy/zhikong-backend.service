@@ -1,0 +1,18 @@
+[Unit]
+Description=Zhikong K1 gateway / check-in kiosk backend
+After=network.target sound.target
+
+[Service]
+Type=simple
+User=root
+Environment=ZHIKONG_HOME=/opt/zhikong
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/zhikong/app
+ExecStart=/usr/bin/python3 -m backend.main
+Restart=always
+RestartSec=3
+StandardOutput=append:/opt/zhikong/logs/backend.out
+StandardError=append:/opt/zhikong/logs/backend.out
+
+[Install]
+WantedBy=multi-user.target

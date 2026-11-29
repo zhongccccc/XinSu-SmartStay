@@ -1,0 +1,20 @@
+[Unit]
+Description=Zhikong local LLM (llama-server, Qwen2.5-1.5B)
+After=network.target
+# 模型常驻：后端重启不会连带杀掉它，避免每次冷启动
+
+[Service]
+Type=simple
+User=root
+Environment=HOME=/root
+ExecStart=/opt/llm/src/llama.cpp/build_g14/bin/llama-server \
+  -m /opt/llm/models/qwen2.5-1.5b-instruct-q4_k_m.gguf \
+  -c 2048 -t 6 -b 256 --host 127.0.0.1 --port 8090
+Restart=always
+RestartSec=3
+# 常驻内存，别被回收
+OOMScoreAdjust=-500
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

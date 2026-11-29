@@ -20,7 +20,8 @@
     </div>
     <div class="steps" id="steps">
       <i data-s="ident">身份</i><i data-s="face">人脸</i><i data-s="room">选房</i>
-      <i data-s="pay">支付</i><i data-s="card">房卡</i><i data-s="done">完成</i>
+      <i data-s="stay">入住</i>
+      <i data-s="phone">手机号</i><i data-s="pay">支付</i><i data-s="done">完成</i>
     </div>
     <div class="topright">
       <button class="backbtn hide" id="btnBack">‹ 返回</button>
@@ -40,7 +41,7 @@
         <button class="cta" id="btnStart"><span>触摸屏幕开始入住</span><em>请准备好二代身份证</em></button>
         <div class="idle-tags">
           <span>身份证核验</span><span>人脸比对</span><span>在线选房</span>
-          <span>扫码支付</span><span>即出房卡</span><span>门锁授权</span>
+          <span>扫码支付</span><span>门锁授权</span><span>生成开门码</span>
         </div>
         <button class="ghost co-entry" id="btnCheckoutIdle">我要退房</button>
       </div>
@@ -101,6 +102,76 @@
       <div class="room-grid" id="roomGrid"></div>
     </section>
 
+    <!-- 入住时间 -->
+    <section class="screen" id="scr-stay">
+      <div class="room-head">
+        <h2>选择入住时间</h2>
+        <span class="hint" id="stayHint">默认今晚入住，次日 12:00 前离店</span>
+      </div>
+      <div class="stay-wrap">
+        <div class="stay-cols">
+          <div class="stay-block">
+            <div class="stay-label">入住日期</div>
+            <div class="stay-opts" id="stayCheckin">
+              <button class="seg on" data-off="0">今天</button>
+              <button class="seg" data-off="1">明天</button>
+              <button class="seg" data-off="2">后天</button>
+            </div>
+          </div>
+          <div class="stay-block">
+            <div class="stay-label">住几晚</div>
+            <div class="stay-opts" id="stayNights">
+              <button class="seg on" data-n="1">1晚</button>
+              <button class="seg" data-n="2">2晚</button>
+              <button class="seg" data-n="3">3晚</button>
+              <button class="seg" data-n="4">4晚</button>
+            </div>
+          </div>
+        </div>
+        <div class="stay-block">
+          <div class="stay-label">入住时间</div>
+          <div class="stay-opts stay-time" id="stayTime">
+            <button class="seg" data-t="10:00">10:00</button>
+            <button class="seg" data-t="12:00">12:00</button>
+            <button class="seg on" data-t="14:00">14:00</button>
+            <button class="seg" data-t="16:00">16:00</button>
+            <button class="seg" data-t="18:00">18:00</button>
+            <button class="seg" data-t="20:00">20:00</button>
+            <button class="seg" data-t="22:00">22:00</button>
+            <button class="seg" data-t="00:00">次日0点</button>
+          </div>
+        </div>
+        <div class="stay-foot">
+          <div class="stay-sum">
+            <div><span>入住</span><b id="stayIn">--</b></div>
+            <div><span>离店</span><b id="stayOut">--</b></div>
+            <div><span>合计</span><b id="stayTotal">¥0</b></div>
+          </div>
+          <button class="cta small" id="btnStayOk">确认，去填手机号</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 联系方式（手机号或邮箱） -->
+    <section class="screen" id="scr-phone">
+      <div class="step-body">
+        <div class="step-left">
+          <div class="phone-shell">
+            <div class="phone-label" id="phoneLabel">手机号</div>
+            <div class="phone-display" id="phoneDisplay">___________</div>
+            <div class="phone-sub" id="phoneErr">请输入 11 位手机号</div>
+          </div>
+        </div>
+        <div class="step-right">
+          <h2 id="phoneTitle">请输入手机号<br>用于接收开门码</h2>
+          <p class="hint" id="phoneHint">入住完成后，开门码会发送到这个号码</p>
+          <div class="phone-actions">
+            <button class="seg" id="btnUseEmail">改用邮箱接收</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 支付 -->
     <section class="screen" id="scr-pay">
       <div class="step-body">
@@ -112,22 +183,6 @@
           <h2>请将付款码<br>对准扫码器</h2>
           <p class="hint" id="payHint">支持微信 / 支付宝付款码</p>
           <button class="link" id="btnMockPay">演示：模拟扫码支付</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 房卡 -->
-    <section class="screen" id="scr-card">
-      <div class="step-body">
-        <div class="step-left">
-          <div class="rfid-anim"><div class="rfid-ring"></div><div class="rfid-ring d2"></div>
-            <div class="rfid-core">RFID</div></div>
-        </div>
-        <div class="step-right">
-          <h2>请将房卡<br>放在读卡区</h2>
-          <p class="hint" id="cardHint">正在写入房号与有效期</p>
-          <button class="link" id="btnMockCard">演示：模拟放卡</button>
-          <button class="ghost skip-card" id="btnSkipCard">跳过，稍后在门锁上刷房卡绑定</button>
         </div>
       </div>
     </section>
@@ -148,7 +203,6 @@
         <div class="done-room"><small>房间</small><b id="doneRoom">8801</b></div>
         <div class="done-info">
           <div><span>临时开门码</span><b id="doneCode" class="bigcode">------</b></div>
-          <div><span>房卡 UID</span><b id="doneCard">--</b></div>
           <div><span>门锁状态</span><b id="doneLock">已授权</b></div>
         </div>
         <div class="done-warn">
@@ -158,9 +212,9 @@
         </div>
         <div class="done-take">
           <div class="dw-title">离开前请取走</div>
-          <div class="dw-text">身份证 · 房卡<br>请确认已从读卡区与取卡口带走</div>
+          <div class="dw-text">身份证<br>请确认已从读卡区取走</div>
         </div>
-        <div class="done-hint" id="cardBind">开门码可在门锁键盘上输入；若已领房卡，首次刷卡即完成绑定</div>
+        <div class="done-hint" id="cardBind">到房间后在门锁键盘上输入开门码即可开锁</div>
         <div class="done-actions">
           <button class="cta small" id="btnFinish">完成并返回<span class="cd" id="doneCd"></span></button>
           <button class="ghost" id="btnDoorPad">门锁键盘（演示）</button>
@@ -261,9 +315,11 @@
       <div class="quick" id="quickCmds">
         <button>送一双拖鞋</button><button>开灯</button><button>关窗帘</button>
         <button>空调调至26度</button><button>送两瓶矿泉水</button><button>几点退房</button>
+        <button>早餐在哪里吃</button><button>健身房几点开</button>
       </div>
       <div class="say-row">
         <button class="mic" id="btnMic">🎙 说话</button>
+        <button class="mic" id="btnRoom" title="客房助手：说「小芯小芯，开灯」">🛏 小芯</button>
         <input id="sayInput" placeholder="也可以直接输入，例如：送牙刷">
         <button class="send" id="btnSend">发送</button>
       </div>
@@ -282,11 +338,22 @@
     </div>
   </div>
 
+  <!-- 统一屏幕键盘（所有输入框共用，数字/字母两层） -->
+  <div class="osk" id="osk">
+    <div class="osk-bar">
+      <span class="osk-title" id="oskTitle">输入</span>
+      <span class="osk-value" id="oskValue"></span>
+      <button class="osk-btn" id="oskLayer">ABC</button>
+      <button class="osk-btn osk-close" id="oskClose">收起</button>
+    </div>
+    <div class="osk-keys" id="oskKeys"></div>
+  </div>
   <!-- 设备状态栏 -->
   <footer class="devbar" id="devbar"></footer>
 </div>
 
 <div class="toast" id="toast"></div>
 <script src="/static/app.js"></script>
+
 </body>
 </html>

@@ -31,15 +31,22 @@ async function api(path, body) {
 }
 
 /* ---------- 渲染 ---------- */
-const STEP_ORDER = ['ident', 'face', 'room', 'pay', 'card', 'done'];
-const MOCK = { id: {}, pay: {}, card: {} };
+const STEP_ORDER = ['ident', 'face', 'room', 'stay', 'phone', 'pay', 'done'];
+let STAY_SYNCED = false;   // 只同步一次，避免覆盖用户的选择
+const MOCK = { id: {}, pay: {} };
 
 function showStep(step) {
   $$('.screen').forEach((el) => el.classList.remove('on'));
   const map = { idle: 'scr-idle', ident: 'scr-ident', face: 'scr-face', room: 'scr-room',
-                pay: 'scr-pay', card: 'scr-card', issue: 'scr-issue', done: 'scr-done' };
+                stay: 'scr-stay',
+                phone: 'scr-phone', pay: 'scr-pay', issue: 'scr-issue', done: 'scr-done' };
   const el = document.getElementById(map[step] || 'scr-idle');
   if (el) el.classList.add('on');
+  if (step !== 'stay') STAY_SYNCED = false;
+  // 离开手机号步骤要收起键盘，否则数字键盘会盖住后面的页面
+  if (step !== 'phone') {
+    try { if (typeof OSK !== 'undefined') OSK.close(); } catch (_) {}
+  }
 
   // 返回键：待机页没有上级；下发门锁是瞬态步骤，也不显示
   const back = $('#btnBack');
@@ -59,20 +66,25 @@ function showStep(step) {
 function render(state) {
   if (!state) return;
   STATE = state;
+  window.__LAST_STATE = state;
   const step = state.step;
   showStep(step);
   if ($('#hotelSub')) $('#hotelSub').textContent = state.hotel_sub || '深圳湾科技园店';
 
   if (step === 'room') renderRooms(state);
+  if (step === 'stay') renderStay(state);
+  if (step === 'phone') renderPhone(state);
   if (step === 'done' && window.__startDoneCountdown) window.__startDoneCountdown(120);
   const cs = document.querySelector('.call-staff');
   if (cs) cs.style.display = (step === 'idle') ? '' : 'none';
-  if (step === 'pay') { $('#payAmount').textContent = state.price || 0; }
+  if (step === 'pay') { $('#payAmount').textContent = state.price || state.total || 0; }
   if (step === 'done') {
+    // 完成页不能盖着键盘，否则挡住房号和开门码
+    try { if (typeof OSK !== 'undefined') OSK.close(); } catch (_) {}
     $('#doneRoom').textContent = (state.room && state.room.no) || '----';
     $('#doneCode').textContent = state.lock_code || '------';
-    $('#doneCard').textContent = (STATE.card_uid && STATE.card_uid !== '-') ? STATE.card_uid : '未绑定';
     $('#doneLock').textContent = '已授权';
+    renderSms(state);
   }
   if (step === 'ident') {
     $('#identHint').textContent = state.msg || '芯片面朝上，平放于感应区，保持 6 秒';
@@ -106,6 +118,24 @@ function render(state) {
     const bf = $('#btnFace');
     if (bf) { bf.disabled = false; bf.textContent = '立即识别'; }
   }
+  // 离开待机页时收起语音服务面板，避免挡住办理流程
+  if (step !== 'idle') {
+    const sheet0 = document.getElementById('serviceSheet');
+    if (sheet0) {
+      sheet0.classList.remove('on', 'kbd-on');
+      const kp0 = document.getElementById('kbdPanel');
+      if (kp0) kp0.classList.remove('on');
+    }
+  }
+  // 进入手机号步骤时清空上一次的输入
+  if (step === 'phone') {
+    setTimeout(() => {
+      try { openPhoneOSK(); } catch (e) { try { toast('键盘异常: ' + e.message); } catch (_) {} }
+    }, 80);
+  }
+  if (step === 'phone' && LAST_STEP !== 'phone') {
+    try { PHONE_BUF = ''; } catch (_) {}
+  }
   LAST_STEP = step;
 }
 
@@ -128,6 +158,381 @@ function renderRooms(state) {
     g.appendChild(d);
   });
 }
+
+/* ---------- 联系方式（手机号 或 邮箱） ---------- */
+let PHONE_BUF = '';
+
+let PHONE_MODE = 'phone';   // phone | email
+
+/* ========== 统一屏幕键盘 ========== */
+const OSK = {
+  el: null, keys: null, target: null, mode: 'num', value: '', title: '',
+  layerBtn: null,
+
+  init() {
+    this.el = document.getElementById('osk');
+    this.keys = document.getElementById('oskKeys');
+    this.layerBtn = document.getElementById('oskLayer');
+    if (!this.el || !this.keys) return false;
+
+    const close = document.getElementById('oskClose');
+    if (close) close.onclick = () => this.close();
+    if (this.layerBtn) this.layerBtn.onclick = () => {
+      this.setMode(this.mode === 'num' ? 'text' : 'num');
+    };
+
+    // 触摸屏 click 不稳定，按键用 pointerdown
+    document.addEventListener('pointerdown', (ev) => {
+      const k = ev.target && ev.target.closest ? ev.target.closest('.osk-key') : null;
+      if (!k) return;
+      ev.preventDefault();
+      this.press(k.dataset.k);
+    }, true);
+    return true;
+  },
+
+  open({ mode = 'num', title = '输入', value = '', onChange = null, onDone = null, max = 40 }) {
+    if (!this.el) this.init();
+    if (!this.el) { try { toast('键盘元素未找到'); } catch (_) {} return; }
+    this.mode = mode;
+    this.title = title;
+    this.value = value || '';
+    this.onChange = onChange;
+    this.onDone = onDone;
+    this.max = max;
+    document.getElementById('oskTitle').textContent = title;
+    if (this.layerBtn) this.layerBtn.textContent = (mode === 'num') ? 'ABC' : '123';
+    this.render();
+    this.sync();
+    this.el.classList.add('on');
+    document.body.classList.add('osk-open');
+  },
+
+  close() {
+    if (!this.el) return;
+    this.el.classList.remove('on');
+    document.body.classList.remove('osk-open');
+    this.target = null;
+  },
+
+  isOpen() { return this.el && this.el.classList.contains('on'); },
+
+  setMode(m) {
+    this.mode = m;
+    if (this.layerBtn) this.layerBtn.textContent = (m === 'num') ? 'ABC' : '123';
+    this.render();
+    this.sync();
+  },
+
+  rows() {
+    if (this.mode === 'num') {
+      return [
+        ['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'],
+        [{ k: 'del', t: '删除', c: 'fn' }, '0', { k: 'ok', t: '确定', c: 'ok' }],
+      ];
+    }
+    const L = (arr) => arr.map((x) => x);
+    return [
+      L('1234567890'.split('')),
+      L('qwertyuiop'.split('')),
+      L('asdfghjkl@'.split('')),
+      L('zxcvbnm._-'.split('')),
+      [{ k: 'space', t: '空格', c: 'space' }, { k: 'del', t: '删除', c: 'fn' },
+       { k: 'ok', t: '确定', c: 'ok' }],
+    ];
+  },
+
+  render() {
+    if (!this.keys) return;
+    this.keys.innerHTML = '';
+    this.rows().forEach((row) => {
+      const d = document.createElement('div');
+      d.className = 'osk-row';
+      row.forEach((item) => {
+        const b = document.createElement('button');
+        const key = (typeof item === 'string') ? item : item.k;
+        const label = (typeof item === 'string') ? item : item.t;
+        const cls = (typeof item === 'string') ? '' : item.c;
+        b.className = 'osk-key' + (cls ? ' ' + cls : '');
+        b.dataset.k = key;
+        b.textContent = label;
+        d.appendChild(b);
+      });
+      this.keys.appendChild(d);
+    });
+  },
+
+  sync() {
+    const el = document.getElementById('oskValue');
+    if (el) {
+      el.textContent = this.mode === 'num'
+        ? this.value.padEnd(Math.min(this.max, 11), '_')
+        : (this.value || '');
+    }
+    if (this.onChange) this.onChange(this.value);
+  },
+
+  press(k) {
+    if (!k) return;
+    if (k === 'del') {
+      this.value = this.value.slice(0, -1);
+    } else if (k === 'space') {
+      this.value += ' ';
+    } else if (k === 'ok') {
+      if (this.onDone) this.onDone(this.value);
+      return;
+    } else if (k.length === 1) {
+      if (this.value.length >= this.max) return;
+      this.value += k;
+    }
+    this.sync();
+  },
+
+  setValue(v) { this.value = v || ''; this.sync(); },
+};
+
+/* ========== 联系方式页 ========== */
+function renderPhoneDisplay() {
+  const d = document.getElementById('phoneDisplay');
+  if (!d) return;
+  if (PHONE_MODE === 'phone') {
+    d.textContent = PHONE_BUF.padEnd(11, '_').split('').join('');
+  } else {
+    d.textContent = PHONE_BUF || '输入邮箱地址';
+  }
+  d.classList.toggle('typing', PHONE_BUF.length > 0);
+}
+
+function applyPhoneMode() {
+  const isMail = PHONE_MODE === 'email';
+  const label = document.getElementById('phoneLabel');
+  const title = document.getElementById('phoneTitle');
+  const hint = document.getElementById('phoneHint');
+  const toggle = document.getElementById('btnUseEmail');
+  if (label) label.textContent = isMail ? '邮箱' : '手机号';
+  if (title) title.innerHTML = isMail ? '请输入邮箱<br>用于接收开门码' : '请输入手机号<br>用于接收开门码';
+  if (hint) hint.textContent = isMail
+    ? '开门码和房号会发到这个邮箱（个人邮箱即可）'
+    : '入住完成后，开门码会发送到这个号码';
+  if (toggle) toggle.textContent = isMail ? '改用手机号接收' : '改用邮箱接收';
+  PHONE_BUF = '';
+  renderPhoneDisplay();
+  const sub = document.getElementById('phoneErr');
+  if (sub) {
+    sub.textContent = isMail ? '请输入邮箱地址，例如 name@qq.com' : '请输入 11 位手机号';
+    sub.classList.remove('err');
+  }
+  openPhoneOSK();
+}
+
+function openPhoneOSK() {
+  // 已经为该页打开过就只同步，避免状态推送时反复重开
+  if (OSK.isOpen() && OSK.title === (PHONE_MODE === 'email' ? '邮箱' : '手机号')) {
+    OSK.setValue(PHONE_BUF);
+    return;
+  }
+  OSK.open({
+    mode: PHONE_MODE === 'email' ? 'text' : 'num',
+    title: PHONE_MODE === 'email' ? '邮箱' : '手机号',
+    value: PHONE_BUF,
+    max: PHONE_MODE === 'email' ? 40 : 11,
+    onChange: (v) => { PHONE_BUF = v; renderPhoneDisplay(); },
+    onDone: () => submitPhone(),
+  });
+}
+
+function validPhone(v) { return /^1[3-9]\d{9}$/.test(v); }
+function validMail(v) { return /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(v); }
+
+let PHONE_BUSY = false;
+async function submitPhone() {
+  if (PHONE_BUSY) return;
+  const sub = document.getElementById('phoneErr');
+  const ok = PHONE_MODE === 'email' ? validMail(PHONE_BUF) : validPhone(PHONE_BUF);
+  if (!ok) {
+    if (sub) { sub.textContent = PHONE_MODE === 'email' ? '邮箱格式不对，请检查' : '请输入正确的 11 位手机号'; sub.classList.add('err'); }
+    return;
+  }
+  PHONE_BUSY = true;
+  if (sub) { sub.textContent = '登记中…'; sub.classList.remove('err'); }
+  try {
+    await api('/api/phone', { phone: PHONE_BUF });
+    OSK.close();
+  } catch (_) {
+    if (sub) { sub.textContent = '网络异常，请重试'; sub.classList.add('err'); }
+  } finally {
+    PHONE_BUSY = false;
+  }
+}
+
+/* ---------- 入住时间 ---------- */
+let STAY = { offset: 0, nights: 1, time: '14:00', price: 0 };
+
+function _fmtDate(offset, nights) {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  const out = new Date(d.getTime());
+  out.setDate(out.getDate() + nights);
+  const f = (x) => `${x.getMonth() + 1}月${x.getDate()}日`;
+  return [f(d), f(out)];
+}
+
+/* 只根据本地选择重算显示，不碰后端数据 */
+function updateStaySummary() {
+  const [din, dout] = _fmtDate(STAY.offset, STAY.nights);
+  const inEl = document.getElementById('stayIn');
+  const outEl = document.getElementById('stayOut');
+  const totEl = document.getElementById('stayTotal');
+  if (inEl) inEl.textContent = din + ' ' + STAY.time;
+  if (outEl) outEl.textContent = dout + ' 12:00';
+  if (totEl) totEl.textContent = '¥' + (STAY.price * STAY.nights);
+}
+
+/* 进入该步骤：从后端同步一次，然后刷新显示 */
+function renderStay(state) {
+  const room = state.room || {};
+  STAY.price = Number(room.price || 0);
+  if (!STAY_SYNCED && state.stay && state.stay.nights) {
+    STAY.nights = Number(state.stay.nights) || 1;
+    STAY.offset = Number(state.stay.offset || 0);
+    if (state.stay.checkin_time) STAY.time = state.stay.checkin_time;
+    // 让按钮高亮与状态一致
+    const mark = (id, attr, val) => {
+      const g = document.getElementById(id);
+      if (!g) return;
+      g.querySelectorAll('.seg').forEach((b) => {
+        b.classList.toggle('on', String(b.dataset[attr]) === String(val));
+      });
+    };
+    mark('stayCheckin', 'off', STAY.offset);
+    mark('stayNights', 'n', STAY.nights);
+    mark('stayTime', 't', STAY.time);
+  }
+  STAY_SYNCED = true;
+  const hint = document.getElementById('stayHint');
+  if (hint && room.no) {
+    hint.textContent = `已选 ${room.no} · ${room.type} · ¥${STAY.price}/晚`;
+  }
+  updateStaySummary();
+}
+
+function bindStay() {
+  const grp = document.getElementById('stayCheckin');
+  const night = document.getElementById('stayNights');
+  const tgrp = document.getElementById('stayTime');
+  if (grp) {
+    grp.querySelectorAll('.seg').forEach((b) => {
+      b.onclick = () => {
+        grp.querySelectorAll('.seg').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        STAY.offset = Number(b.dataset.off || 0);
+        updateStaySummary();
+      };
+    });
+  }
+  if (night) {
+    night.querySelectorAll('.seg').forEach((b) => {
+      b.onclick = () => {
+        night.querySelectorAll('.seg').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        STAY.nights = Number(b.dataset.n || 1);
+        updateStaySummary();
+      };
+    });
+  }
+  if (tgrp) {
+    tgrp.querySelectorAll('.seg').forEach((b) => {
+      b.onclick = () => {
+        tgrp.querySelectorAll('.seg').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        STAY.time = b.dataset.t || '14:00';
+        updateStaySummary();
+      };
+    });
+  }
+  const ok = document.getElementById('btnStayOk');
+  if (ok) {
+    ok.onclick = async () => {
+      if (ok.dataset.busy === '1') return;
+      ok.dataset.busy = '1';
+      try {
+        await api('/api/stay', { offset: STAY.offset, nights: STAY.nights, time: STAY.time });
+      } finally {
+        setTimeout(() => { ok.dataset.busy = '0'; }, 800);
+      }
+    };
+  }
+}
+
+function renderPhone(state) {
+  renderPhoneDisplay();
+  const sub = document.getElementById('phoneErr');
+  if (sub && !PHONE_BUF) {
+    sub.textContent = PHONE_MODE === 'email'
+      ? '请输入邮箱地址，例如 name@qq.com'
+      : '请输入 11 位手机号';
+    sub.classList.remove('err');
+  }
+  openPhoneOSK();
+}
+
+function maskPhone(p) {
+  p = String(p || '');
+  if (p.indexOf('@') > 0) {
+    const parts = p.split('@');
+    const n = parts[0];
+    return (n.length > 2 ? n.slice(0, 2) + '***' : '***') + '@' + parts[1];
+  }
+  return p.length === 11 ? p.slice(0, 3) + '****' + p.slice(-4) : p;
+}
+
+function renderSms(state) {
+  const el = document.getElementById('cardBind');
+  if (!el) return;
+  const st = String(state.sms_status || '');
+  const ph = maskPhone(state.phone);
+  const isMail = String(state.phone || '').indexOf('@') > 0;
+  const where = isMail ? '邮箱 ' : '手机 ';
+  if (st === 'sent') {
+    el.textContent = '开门码已发送到' + where + ph + '，也可直接在门锁键盘输入';
+  } else if (st.indexOf('failed') === 0) {
+    el.textContent = '开门码未能发送到' + where + ph + '，请拍照留存本页开门码';
+  } else {
+    el.textContent = '到房间后在门锁键盘上输入开门码即可开锁';
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  bindStay();
+  const t = document.getElementById('btnUseEmail');
+  if (t) {
+    t.onclick = () => {
+      PHONE_MODE = (PHONE_MODE === 'phone') ? 'email' : 'phone';
+      applyPhoneMode();
+    };
+  }
+  // 语音输入框：点一下就弹统一键盘
+  const say = document.getElementById('sayInput');
+  if (say) {
+    const bind = () => {
+      if (OSK.isOpen() && OSK.title === '输入') return;
+      OSK.open({
+        mode: 'text',
+        title: '输入',
+        value: say.value,
+        max: 80,
+        onChange: (v) => { say.value = v; },
+        onDone: () => {
+          const v = say.value.trim();
+          OSK.close();
+          if (v) { say.value = ''; sendVoice(v); }
+        },
+      });
+    };
+    say.addEventListener('focus', bind);
+    say.addEventListener('pointerdown', bind);
+  }
+});
 
 function renderDevices(d) {
   if (!d) return;
@@ -163,6 +568,7 @@ async function poll() {
 
 function connectSSE() {
   const es = new EventSource('/api/events');
+window.__ES = es;
   es.addEventListener('state', (e) => { try { render(JSON.parse(e.data).data); } catch (_) {} });
   es.addEventListener('scan', (e) => {
     let d = {};
@@ -217,7 +623,7 @@ function connectSSE() {
 }
 
 function flashScan(kind) {
-  const el = $(kind === 'rfid' ? '#scr-card' : '#scr-pay');
+  const el = $(kind === 'rfid' ? '#scr-idle' : '#scr-pay');
   if (el) { el.animate([{ filter: 'brightness(1.6)' }, { filter: 'brightness(1)' }], 350); }
 }
 
@@ -236,7 +642,6 @@ $('#btnStart').onclick = async () => { resetRoomGrid(); await api('/api/session/
 $('#btnBack').onclick = async () => { await api('/api/back', {}); };
 $('#btnMockId').onclick = () => api('/api/idcard/mock');
 $('#btnMockPay').onclick = () => api('/api/pay', { code: 'MOCKPAY' + Date.now() });
-$('#btnMockCard').onclick = () => api('/api/card', { uid: 'CARD' + Math.random().toString(16).slice(2, 8).toUpperCase() });
 $('#btnFinish').onclick = async () => { resetRoomGrid(); await api('/api/reset'); };   /* 只回待机，保留门锁凭证 */
 $('#btnFace').onclick = async () => {
   const b = $('#btnFace'); b.disabled = true; b.textContent = '识别中…';
@@ -258,17 +663,6 @@ $('#btnFace').onclick = async () => {
 };
 
 function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
-
-/* ---------- 房卡跳过 ---------- */
-(function bindSkipCard() {
-  const b = document.getElementById('btnSkipCard');
-  if (!b) return;
-  b.onclick = async () => {
-    b.disabled = true;
-    await api('/api/card', { uid: '-' });   /* '-' = 待绑定，门锁首次刷卡时绑定 */
-    b.disabled = false;
-  };
-})();
 
 /* ---------- 呼叫前台 ---------- */
 (function bindCallStaff() {
@@ -434,23 +828,118 @@ function addMsgOnce(id, text, who) {
   addMsg(text, who);
 }
 
+/* ---------- 流式大模型问答 ---------- */
+const STREAM_BUBBLE = {};
+function streamBubble(id) {
+  let el = STREAM_BUBBLE[id];
+  if (el && document.body.contains(el)) return el;
+  const c = $('#chat');
+  el = document.createElement('div');
+  el.className = 'msg bot streaming';
+  c.appendChild(el);
+  c.scrollTop = c.scrollHeight;
+  STREAM_BUBBLE[id] = el;
+  return el;
+}
+(function bindStreamEvents() {
+  const es = window.__ES;
+  if (!es) return;
+  es.addEventListener('chat_start', (e) => {
+    let d = {};
+    try { d = JSON.parse(e.data).data; } catch (_) {}
+    addMsgOnce(d.id, d.text, 'me');
+    streamBubble(d.id).textContent = '';
+  });
+  es.addEventListener('chat_chunk', (e) => {
+    let d = {};
+    try { d = JSON.parse(e.data).data; } catch (_) {}
+    const el = streamBubble(d.id);
+    el.textContent += (d.piece || '');
+    const c = $('#chat');
+    c.scrollTop = c.scrollHeight;
+  });
+  es.addEventListener('chat_done', (e) => {
+    let d = {};
+    try { d = JSON.parse(e.data).data; } catch (_) {}
+    const el = STREAM_BUBBLE[d.id];
+    if (el) { el.classList.remove('streaming'); delete STREAM_BUBBLE[d.id]; }
+  });
+})();
+
 async function sendVoice(text) {
   if (!text.trim()) return;
+  // 先走规则（开灯/送水等立即执行），没命中规则再走真正的流式大模型
   const r = await api('/api/voice', { text });
-  // 同一条消息会经 HTTP 和 SSE 各到一次，按 id 去重（谁先到谁渲染）
+  if (r && r.kind === 'chat' && !r.cached) {
+    await api('/api/chat/stream', { text });
+    return;
+  }
   addMsgOnce(r.id, r.text || text, 'me');
   addMsgOnce(r.id, r.reply || '（无应答）', 'bot');
 }
 $('#btnSend').onclick = () => { const v = $('#sayInput').value; $('#sayInput').value = ''; sendVoice(v); };
 $('#sayInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnSend').click(); });
+
 $$('#quickCmds button').forEach((b) => { b.onclick = () => sendVoice(b.textContent); });
 
+/* 客房助手：点一下听 3 秒，识别里必须含"小芯"才执行 */
+$('#btnRoom').onclick = async () => {
+  const b = $('#btnRoom');
+  if (!b || b.dataset.busy === '1') return;
+  b.dataset.busy = '1';
+  b.classList.add('rec');
+  b.textContent = '🛏 我在听…';
+  const timers = [
+    setTimeout(() => { b.textContent = '🛏 识别中…'; }, 2600),
+    setTimeout(() => { b.textContent = '🛏 处理中…'; }, 5000),
+  ];
+  try {
+    const r = await api('/api/assistant/listen', { seconds: 3 });
+    if (r && r.text) {
+      addMsgOnce((r.id || Date.now()) + '-r', r.text, 'me');
+      addMsgOnce((r.id || Date.now()) + '-ra', r.reply || '（没有听到小芯）', 'bot');
+    } else {
+      addMsg((r && r.reply) || '没听清，请再说一次', 'bot');
+    }
+  } catch (e) {
+    addMsg('客房助手调用失败', 'bot');
+  } finally {
+    timers.forEach(clearTimeout);
+    b.classList.remove('rec');
+    b.textContent = '🛏 小芯';
+    b.dataset.busy = '0';
+  }
+};
+
+/* 麦克风：点一下开始听，说完自动停 -> SenseVoice 识别 -> 大模型回答 */
 $('#btnMic').onclick = async () => {
   const b = $('#btnMic');
-  b.classList.add('rec'); b.textContent = '🎙 录音中 4s…';
-  await fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '' }) });
-  setTimeout(() => { b.classList.remove('rec'); b.textContent = '🎙 说话'; }, 4000);
-  addMsg('（麦克风已接入，端侧 ASR 待启用，可先用下方快捷指令或文字）', 'bot');
+  if (!b || b.dataset.busy === '1') return;
+  b.dataset.busy = '1';
+  b.classList.add('rec');
+  b.textContent = '🎙 我在听…';
+  // 进度提示：让用户知道机器在干活，避免以为卡死
+  const timers = [
+    setTimeout(() => { b.textContent = '🔍 识别中…'; }, 2200),
+    setTimeout(() => { b.textContent = '🧠 思考中…'; }, 4800),
+    setTimeout(() => { b.textContent = '🔊 正在回复…'; }, 9000),
+  ];
+  try {
+    const r = await api('/api/voice/listen', { seconds: 2 });
+    if (r && r.text) {
+      addMsgOnce(r.id, r.text, 'me');
+      addMsgOnce(r.id, r.reply || '（没听清，请再说一次）', 'bot');
+    } else {
+      addMsg((r && r.reply) || '没听清，请再说一次', 'bot');
+    }
+  } catch (e) {
+    addMsg('语音识别调用失败，请检查麦克风', 'bot');
+  } finally {
+    timers.forEach(clearTimeout);
+    b.classList.remove('rec');
+    b.textContent = '🎙 说话';
+    b.dataset.busy = '0';
+  }
 };
 
 /* ---------- 时钟 ---------- */
@@ -922,31 +1411,47 @@ if (/[?&]cosheet=1/.test(location.search)) {
 })();
 
 
-/* ---------- 人脸页：跳过人脸（测试用，事件委托） ---------- */
+/* ---------- 人脸页：跳过人脸（测试用，按下即触发） ----------
+   现场实测：这块触摸屏点这个按钮只产生 pointerdown，不产生 click，
+   所以改成 pointerdown 直接触发（click 保留做兜底）。 */
 (function bindFaceSkip() {
   let busy = false;
-  document.addEventListener('click', async (ev) => {
-    const t = ev.target;
-    const btn = (t && t.closest) ? t.closest('#btnFaceSkip') : null;
-    if (!btn || busy) return;
-    ev.preventDefault();
-    ev.stopPropagation();
+
+  async function doSkip() {
+    if (busy) return;
     if (!STATE || STATE.step !== 'face') {
       try { toast('当前不在人脸页'); } catch (_) {}
       return;
     }
     busy = true;
-    btn.disabled = true;
+    const btn = document.getElementById('btnFaceSkip');
+    if (btn) btn.disabled = true;
     const hint = document.getElementById('faceHint');
     if (hint) { hint.textContent = '测试模式：正在跳过…'; hint.style.color = '#ffd28a'; }
     try { toast('已跳过人脸比对'); } catch (_) {}
     try {
       const r = await api('/api/face', { skip: true });
       if (!r || !r.step) throw new Error('no response');
+      busy = false;
+      if (btn) btn.disabled = false;
     } catch (e) {
       busy = false;
-      btn.disabled = false;
-      if (hint) hint.textContent = '跳过失败，请重试';
+      if (btn) btn.disabled = false;
+      if (hint) { hint.textContent = '跳过失败，请重试'; }
     }
+  }
+
+  function isSkip(t) {
+    return !!(t && t.closest && t.closest('#btnFaceSkip'));
+  }
+
+  let lastRun = 0;
+  document.addEventListener('pointerdown', (ev) => {
+    if (!isSkip(ev.target)) return;
+    ev.preventDefault();
+    const now = Date.now();
+    if (now - lastRun < 800) return;   // 防止同一次点击触发两次
+    lastRun = now;
+    doSkip();
   }, true);
 })();

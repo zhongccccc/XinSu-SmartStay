@@ -1,4 +1,4 @@
-:root{
+﻿:root{
   --bg:#0b1020; --bg2:#121a33; --card:#182344; --line:#27335c;
   --fg:#eaf0ff; --dim:#8fa0c8; --acc:#3fa9f5; --acc2:#22d3a6;
   --warn:#ffb020; --bad:#ff5a6a;
@@ -112,6 +112,38 @@ body{display:flex;align-items:center;justify-content:center}
 /* 选房 */
 .room-head{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}
 .room-head h2{font-size:18px;margin:0}
+
+/* 手机号录入：页内数字键盘（触摸屏没有实体键盘） */
+.phone-shell{width:100%;max-width:300px;text-align:center}
+.phone-label{font-size:12px;color:var(--dim);letter-spacing:2px;margin-bottom:6px}
+.phone-display{font-size:30px;letter-spacing:4px;font-variant-numeric:tabular-nums;
+  color:var(--fg);min-height:44px;line-height:44px;
+  border-bottom:2px solid rgba(120,160,255,.35);padding-bottom:2px}
+.phone-display.typing{border-bottom-color:var(--acc2)}
+.phone-sub{margin-top:8px;font-size:12.5px;color:var(--dim);min-height:18px}
+.phone-sub.err{color:#ff8a8a}
+
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:330px;margin-top:6px}
+
+/* 邮箱输入用 6 列小键，避免 30 个键把 480px 撑爆 */
+.kbd-mail{grid-template-columns:repeat(6,1fr);gap:5px;max-width:344px}
+.kbd-mail .key{height:36px;font-size:15px;padding:0;border-radius:8px}
+.kbd-mail .key-fn{font-size:12px}
+.key{height:48px;border-radius:12px;font-size:21px;font-weight:600;cursor:pointer;
+  color:#eaf1ff;
+  background:linear-gradient(180deg,rgba(255,255,255,.11),rgba(255,255,255,.04));
+  border:1px solid rgba(140,175,255,.22);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 2px 4px rgba(0,0,0,.28);
+  touch-action:manipulation;user-select:none;
+  transition:transform .06s ease, background .12s ease, border-color .12s ease}
+.key:active{transform:translateY(1px) scale(.97);
+  background:linear-gradient(180deg,rgba(46,214,170,.36),rgba(46,214,170,.16));
+  border-color:rgba(46,214,170,.62)}
+.key-fn{font-size:14px;font-weight:500;color:#a9bade}
+.key-ok{font-size:17px;font-weight:700;color:#04202f;border-color:transparent;
+  background:linear-gradient(160deg,#3ee0b0,#22a8ff);
+  box-shadow:0 3px 10px rgba(34,211,166,.35)}
+
 .room-grid{display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:98px;gap:8px;
   height:calc(100% - 34px);overflow-y:auto;align-content:start;padding-right:2px}
 .room{border-radius:12px;padding:8px;cursor:pointer;position:relative;min-height:0;
@@ -177,10 +209,11 @@ body{display:flex;align-items:center;justify-content:center}
   background:rgba(10,16,32,.98);border-top:1px solid rgba(120,160,255,.2);
   transition:height .25s ease;display:flex;flex-direction:column;z-index:9}
 .sheet.on{height:330px}
+.sheet.on.kbd-on{height:436px}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;
   border-bottom:1px solid rgba(120,160,255,.12);font-size:12px}
 .close{background:none;border:0;color:var(--dim);font-size:20px;line-height:1;cursor:pointer}
-.chat{flex:1;overflow-y:auto;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:6px}
+.chat{flex:1;min-height:0;overflow-y:auto;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:6px}
 .msg{max-width:78%;padding:6px 10px;border-radius:10px;line-height:1.45}
 .msg.me{align-self:flex-end;background:rgba(63,169,245,.22);border:1px solid rgba(63,169,245,.35)}
 .msg.bot{align-self:flex-start;background:rgba(34,211,166,.12);border:1px solid rgba(34,211,166,.28)}
@@ -188,6 +221,31 @@ body{display:flex;align-items:center;justify-content:center}
 .quick button{font-size:11px;padding:5px 9px;border-radius:99px;cursor:pointer;
   background:rgba(255,255,255,.05);border:1px solid rgba(120,160,255,.2);color:#c9d7f5}
 .say-row{display:flex;gap:8px;padding:8px 12px 12px}
+
+/* 语音服务面板：屏幕键盘（深色玻璃键帽） */
+.kbd{font-size:12px;padding:8px 12px;border-radius:10px;cursor:pointer;color:#cfe0ff;
+  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
+  border:1px solid rgba(140,175,255,.25)}
+.kbd-panel{display:none;padding:10px 12px 12px;margin-top:4px;
+  background:linear-gradient(180deg,rgba(22,30,56,.98),rgba(12,18,36,.99));
+  border-top:1px solid rgba(130,165,255,.2);
+  border-radius:14px 14px 0 0;
+  box-shadow:0 -8px 26px rgba(0,0,0,.5);
+  position:relative;z-index:60}
+.kbd-panel.on{display:block}
+.kbd-row{display:flex;gap:5px;margin-bottom:6px;justify-content:center}
+.kb{flex:1;min-width:0;height:40px;border-radius:10px;
+  font-size:16px;font-weight:600;letter-spacing:.5px;cursor:pointer;color:#e7eeff;
+  background:linear-gradient(180deg,rgba(255,255,255,.11),rgba(255,255,255,.04));
+  border:1px solid rgba(140,175,255,.22);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 2px 4px rgba(0,0,0,.28);
+  touch-action:manipulation;user-select:none;
+  transition:transform .06s ease, background .12s ease, border-color .12s ease}
+.kb:active{transform:translateY(1px) scale(.98);
+  background:linear-gradient(180deg,rgba(46,214,170,.36),rgba(46,214,170,.16));
+  border-color:rgba(46,214,170,.62)}
+.kb-fn{font-size:13px;font-weight:500;color:#a9bade;flex:1.5}
+
 .say-row input{flex:1;background:rgba(255,255,255,.06);border:1px solid rgba(120,160,255,.22);
   border-radius:10px;color:var(--fg);padding:0 10px;font-size:12px;outline:none}
 .mic,.send{border:0;border-radius:10px;padding:8px 12px;font-size:12px;cursor:pointer;color:#04202f;
@@ -397,7 +455,85 @@ body.admin .admin-badge{
 .done-take .dw-text{font-size:12px;line-height:1.6;color:#f0d9b5}
 
 /* 人脸页跳过按钮 */
+/* 人脸页跳过按钮：触摸屏上要够大好点 */
 #btnFaceSkip{
-  margin-top:10px;font-size:12.5px;padding:10px 18px;opacity:.95;
+  margin-top:12px;font-size:14px;padding:12px 26px;opacity:1;
   position:relative;z-index:80;pointer-events:auto;
+  min-width:180px;min-height:44px;touch-action:manipulation;
 }
+
+
+/* ===== 统一屏幕键盘（所有输入框共用） ===== */
+.osk{position:absolute;left:0;right:0;bottom:0;z-index:200;display:none;
+  background:linear-gradient(180deg,rgba(24,33,60,.99),rgba(13,20,38,1));
+  border-top:1px solid rgba(130,165,255,.22);
+  box-shadow:0 -10px 30px rgba(0,0,0,.55);
+  border-radius:16px 16px 0 0;
+  transform:translateY(12px);opacity:0;
+  transition:transform .18s ease, opacity .18s ease}
+.osk.on{display:block;transform:translateY(0);opacity:1}
+.osk-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;
+  border-bottom:1px solid rgba(130,165,255,.14)}
+.osk-title{font-size:12px;color:#8fa4cc;letter-spacing:1px}
+.osk-value{flex:1;font-size:17px;letter-spacing:1.5px;color:#eaf1ff;text-align:right;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.osk-btn{font-size:12.5px;padding:7px 14px;border-radius:9px;cursor:pointer;color:#cfe0ff;
+  background:rgba(255,255,255,.08);border:1px solid rgba(140,175,255,.25)}
+.osk-btn:active{background:rgba(46,214,170,.22)}
+.osk-keys{padding:9px 12px 14px}
+.osk-row{display:flex;gap:6px;margin-bottom:6px}
+.osk-row:last-child{margin-bottom:0}
+.osk-key{flex:1;height:44px;border-radius:10px;font-size:18px;font-weight:600;cursor:pointer;
+  color:#eaf1ff;
+  background:linear-gradient(180deg,rgba(255,255,255,.11),rgba(255,255,255,.04));
+  border:1px solid rgba(140,175,255,.22);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 2px 4px rgba(0,0,0,.28);
+  touch-action:manipulation;user-select:none;
+  transition:transform .06s ease, background .12s ease, border-color .12s ease}
+.osk-key:active{transform:translateY(1px) scale(.98);
+  background:linear-gradient(180deg,rgba(46,214,170,.36),rgba(46,214,170,.16));
+  border-color:rgba(46,214,170,.62)}
+.osk-key.fn{font-size:14px;font-weight:500;color:#a9bade}
+.osk-key.ok{font-size:16px;font-weight:700;color:#04202f;border-color:transparent;
+  background:linear-gradient(160deg,#3ee0b0,#22a8ff);
+  box-shadow:0 3px 10px rgba(34,211,166,.35)}
+.osk-key.space{flex:2.6;font-size:14px;font-weight:500;color:#a9bade}
+
+/* 联系方式页的「改用邮箱 / 改用手机号」按钮 */
+.phone-actions{margin-top:12px;display:flex;gap:10px}
+.seg{font-size:13px;padding:9px 16px;border-radius:10px;cursor:pointer;color:#cfe0ff;
+  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
+  border:1px solid rgba(140,175,255,.25)}
+.seg:active{background:rgba(46,214,170,.22)}
+
+
+/* 键盘打开时：页面内容上移，语音面板抬到键盘之上 */
+.osk-open #scr-phone .step-body{align-items:flex-start;padding-top:2px}
+.osk-open #serviceSheet.on{bottom:236px;height:300px}
+.osk-open .call-staff{visibility:hidden}
+
+/* 流式输出：正在逐字生成时显示光标 */
+.msg.streaming::after{content:'▍';opacity:.75;animation:blink 1s steps(2) infinite}
+@keyframes blink{0%,50%{opacity:.75}51%,100%{opacity:0}}
+
+/* ---------- 入住时间（800x480 内紧凑布局） ---------- */
+.stay-wrap{display:flex;flex-direction:column;gap:9px;padding:2px 0}
+.stay-cols{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
+.stay-block{display:flex;flex-direction:column;gap:5px}
+.stay-label{font-size:12px;color:#9fb0c8;letter-spacing:.4px}
+.stay-opts{display:flex;gap:8px;flex-wrap:wrap}
+.stay-opts .seg{min-width:66px;padding:8px 10px;border-radius:9px;font-size:14px;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);
+  color:#e8f1ff;cursor:pointer;transition:.12s}
+.stay-opts .seg:hover{background:rgba(255,255,255,.12)}
+.stay-opts .seg.on{background:rgba(34,211,166,.22);border-color:rgba(34,211,166,.75);
+  color:#7ff0cf;font-weight:600}
+.stay-time .seg{min-width:58px;padding:6px 8px;font-size:13px}
+.stay-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:2px}
+.stay-sum{display:flex;gap:20px;padding:8px 14px;border-radius:10px;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1)}
+.stay-sum > div{display:flex;flex-direction:column;gap:2px}
+.stay-sum span{font-size:11px;color:#9fb0c8}
+.stay-sum b{font-size:16px;color:#eaf6ff}
+.stay-sum b#stayTotal{color:#39e0b0}
+#btnStayOk{max-width:200px;padding:10px 14px;font-size:14px}

@@ -42,11 +42,18 @@ def candidate_nodes(exclude_re=""):
 
 
 class Camera:
-    def __init__(self, exclude_re="", log=print, pipeline="", cfg_path=""):
+    def __init__(self, exclude_re="", log=print, pipeline="", cfg_path="", rotate=0):
         self.log = log
         self.exclude_re = exclude_re
         self.pipeline = pipeline.replace("{cfg}", cfg_path) if pipeline else ""
         self.cfg_path = cfg_path
+        # 摄像头装配方向与画面不一致时用：0 / 90 / 180 / 270（顺时针）
+        try:
+            self.rotate = int(rotate or 0) % 360
+        except Exception:
+            self.rotate = 0
+        if self.rotate:
+            self.log("[camera] 画面旋转 %d°" % self.rotate)
         self.node = None
         self.name = None
         self._cap = None
@@ -55,6 +62,7 @@ class Camera:
         self.last_ts = 0
         self._thread = None
         self._stop = False
+        self._paused = False
         self.fps = 0
         self._count = 0
 
@@ -119,6 +127,44 @@ class Camera:
         self._thread = threading.Thread(target=self._reader, daemon=True, name="camera")
         self._thread.start()
 
+    # ---------- 空闲休眠（省 CPU）----------
+    def pause(self):
+        """停掉取流线程和管线，把 CPU 让给语音/大模型。"""
+        if getattr(self, "_paused", False):
+            return
+        self._paused = True
+        self._stop = True
+        time.sleep(0.3)
+        with self._lk:
+            cap = getattr(self, "_cap", None)
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+                self._cap = None
+            self.last_frame = None
+        self.log("[camera] 已暂停（空闲省 CPU）")
+
+    def resume(self):
+        """重新打开摄像头（进入人脸步骤时调用）。"""
+        if not getattr(self, "_paused", False):
+            return True
+        self._paused = False
+        self.log("[camera] 恢复取流")
+        try:
+            if self.pipeline and os.path.exists(self.cfg_path):
+                if self._open_pipeline():
+                    return True
+            return self._probe_v4l2()
+        except Exception as e:
+            self.log("[camera] 恢复失败: %s" % e)
+            return False
+
+    @property
+    def paused(self):
+        return bool(getattr(self, "_paused", False))
+
     def _reader(self):
         fail = 0
         while not self._stop:
@@ -148,6 +194,12 @@ class Camera:
             h, w = frame.shape[:2]
             if w > 640:
                 frame = cv2.resize(frame, (640, int(h * 640 / w)), interpolation=cv2.INTER_AREA)
+            if self.rotate == 180:
+                frame = frame[::-1, ::-1].copy()
+            elif self.rotate == 90:
+                frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+            elif self.rotate == 270:
+                frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
             self.last_frame = frame
             now = time.time()
             self._count += 1
@@ -239,6 +291,10 @@ class Camera:
             time.sleep(interval)
 
     def info(self):
-        return {"node": self.node, "name": self.name, "ok": self.last_frame is not None,
-                "fps": self.fps,
+        paused = bool(getattr(self, "_paused", False))
+        # 空闲暂停时摄像头硬件本身是好的，只是没在取流，别让界面报红
+        ok = (self.last_frame is not None) or (paused and getattr(self, "_ever_ok", False))
+        return {"node": self.node, "name": self.name, "ok": ok,
+                "paused": paused,
+                "fps": 0 if paused else self.fps,
                 "age": round(time.time() - self.last_ts, 1) if self.last_ts else None}

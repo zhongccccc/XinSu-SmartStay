@@ -76,13 +76,27 @@ def _probe_port(p, log):
             return b
 
         rd(0.25)
-        os.write(fd, b"zk ping\r")
-        t = rd(1.8)
-        if b"ZK|ACK|PING" in t:
-            return "lock"
-        os.write(fd, b"zh ping\r")
-        t = rd(1.8)
-        if b"ZH|ACK|PING" in t or b"[zh] alive" in t:
+        # 门锁板固件（rk2206-lock-v6x）没有 ping 子命令，
+        # 不带参数的 `zk` 会返回 ZK|ACK|HELP|OK|型号；老固件才认 ping。
+        # 注意：这块板子的控制台会丢开头几个字节，必须先发空行唤醒并重试。
+        for attempt in range(3):
+            os.write(fd, b"\r\n")
+            time.sleep(0.15)
+            rd(0.15)
+            os.write(fd, b"zk\r\n")
+            t = rd(1.4)
+            if b"ZK|" in t:
+                return "lock"
+            os.write(fd, b"zk ping\r\n")
+            t = rd(1.0)
+            if b"ZK|" in t:
+                return "lock"
+        # 家居板：发 `zh`，或直接等到它的心跳 ZH|EVT / [zh] alive
+        os.write(fd, b"\r\n")
+        time.sleep(0.1)
+        os.write(fd, b"zh\r\n")
+        t = rd(1.4)
+        if b"ZH|" in t or b"[zh] alive" in t:
             return "home"
         return None
     finally:
@@ -165,6 +179,21 @@ def discover_serial_ports(log=print):
                 log("[port] %s -> %s" % (p, "门锁板" if kind == "lock" else "家居板"))
 
     # 剩下的端口里找读卡器
+    # 注意：门锁板没认出来时，绝不能让读卡器把它占掉——
+    # 否则门锁端口会回退到配置默认值（往往就是家居板的口），指令全发错地方。
+    if "lock" not in found:
+        for p in ports:
+            if p in found.values():
+                continue
+            for _ in range(2):
+                if _probe_port(p, log) == "lock":
+                    found["lock"] = p
+                    log("[port] %s -> 门锁板（补认）" % p)
+                    break
+            if "lock" in found:
+                break
+
+    # 剩下的端口里找读卡器
     for p in ports:
         if p in found.values():
             continue
@@ -173,11 +202,9 @@ def discover_serial_ports(log=print):
             log("[port] %s -> 读卡器" % p)
             break
 
-    if "rfid" not in found:
-        rest = [p for p in ports if p not in found.values()]
-        if len(rest) == 1:
-            found["rfid"] = rest[0]
-            log("[port] %s -> 读卡器（按排除法）" % rest[0])
+    # 注意：不再用"排除法"把剩下的端口当读卡器。
+    # 那个口很可能是门锁板（只是这次没探到），
+    # 读卡器以 9600 波特率持续读它会把门锁控制台搞乱。
 
     log("[port] 认领结果: %s" % found)
     return found
@@ -189,7 +216,8 @@ class App:
         self.audio = Audio(log)
         self.camera = Camera(CONF["devices"].get("camera_exclude_name_re", ""), log,
                              pipeline=CONF.get("camera", {}).get("pipeline", ""),
-                             cfg_path=CONF.get("camera", {}).get("config", ""))
+                             cfg_path=CONF.get("camera", {}).get("config", ""),
+                             rotate=CONF.get("camera", {}).get("rotate", 0))
         if CONF["devices"].get("camera_disabled"):
             log("[camera] 已按配置停用（人脸为自动放行，不需要摄像头）")
         else:
@@ -197,13 +225,35 @@ class App:
         _ports = discover_serial_ports(log)
         _dev = dict(CONF["devices"])
         _dev["lock"] = dict(_dev.get("lock") or {})
-        if _ports.get("lock"):
-            _dev["lock"]["port"] = _ports["lock"]
-        _dev["lock"]["transport"] = "board"      # 固定端口，不再扫描
         _home_port = _ports.get("home") or _dev.get("home_port") or "/dev/ttyUSB2"
         _rfid_port = _ports.get("rfid")
+        if _ports.get("lock"):
+            _dev["lock"]["port"] = _ports["lock"]
+        elif _dev["lock"].get("port") in (_home_port, _rfid_port):
+            # 没认出锁板时，配置里的端口可能已经被家居板/读卡器占了，
+            # 绝不能拿它当门锁端口，否则指令会发到别的板子上。
+            _dev["lock"]["port"] = ""
+            log("[port] 未识别到门锁板，且配置端口已被其它设备占用，门锁置为离线")
+        _dev["lock"]["transport"] = "board"      # 固定端口，不再扫描
         if _rfid_port:
             CONF.setdefault("rfid", {})["port"] = _rfid_port
+        # 读卡器绝不能和门锁板/家居板共用串口：
+        # 它会以 9600 波特率持续读取，把门锁的应答抢走，
+        # 表现就是「下发显示成功但键盘开不了门」。
+        _rfid_cfg = CONF.setdefault("rfid", {})
+        if not _rfid_port:
+            # 没有探测到真读卡器：配置里那个口可能是门锁板，不能乱开
+            if _rfid_cfg.get("port"):
+                log("[port] 未探测到读卡器，停用配置的 %s（避免干扰门锁板）"
+                    % _rfid_cfg.get("port"))
+            _rfid_cfg["port"] = ""
+            _rfid_cfg["enabled"] = False
+        if _rfid_cfg.get("port") and _rfid_cfg.get("port") in (
+                _dev["lock"].get("port"), _home_port):
+            log("[port] 读卡器端口 %s 与门锁/家居板冲突，已停用读卡器（保证门锁通讯）"
+                % _rfid_cfg.get("port"))
+            _rfid_cfg["port"] = ""
+            _rfid_cfg["enabled"] = False
         self.lock = build_lock(_dev, self.db, log,
                                on_event=self._on_lock_event)
         self.scanner = ScannerHub(self._on_scan,
@@ -211,11 +261,33 @@ class App:
         self.registry = DeviceRegistry(self.camera, self.audio, self.lock, self.scanner,
                                        rfid=getattr(self, "rfid", None))
         self.ctrl = Controller(self.db, self.registry, self.audio, self.lock)
+        # 待机时摄像头不取流：它常驻吃满一个 CPU 核心，会影响语音识别和大模型
+        try:
+            if not CONF["devices"].get("camera_disabled"):
+                self.camera.pause()
+        except Exception as e:
+            log("[camera] 启动时暂停失败: %s" % e)
         self.home = HomeBoard(port=_home_port, log=log,
                               on_event=self._on_home_event,
                               sim=bool(CONF["devices"].get("home_sim", False)))
         self._home_alarm_at = 0.0
         self.ctrl.attach_home(self.home)
+        # 客房语音助手（唤醒词"小芯"）：同一套 ASR + 家居板 + 前台工单
+        try:
+            from .devices.music import MusicPlayer
+            self.music = MusicPlayer(log=log)
+            log("[music] 曲库 %d 首" % len(self.music._tracks))
+        except Exception as e:
+            self.music = None
+            log("[music] 初始化失败: %s" % e)
+        try:
+            from .devices.room_voice import RoomVoice
+            self.room_voice = RoomVoice(ctrl=self.ctrl, asr=self.ctrl.asr,
+                                        audio=self.audio, home=self.home,
+                                        db=self.db, music=self.music, log=log)
+        except Exception as e:
+            self.room_voice = None
+            log("[room] 初始化失败: %s" % e)
         # 本机人脸比对（模型在 /opt/zhikong/face）
         self.face = LocalFaceVerifier(log=log)
         if self.face.available():
@@ -241,16 +313,14 @@ class App:
         self.registry.rfid = self.rfid
 
     def _on_rfid(self, uid, card_type):
-        """串口 RFID 读到卡：总线广播 + 审计 + 在「房卡」步骤推进流程。"""
+        """串口 RFID 读到卡：总线广播 + 审计 + 待机时按刷房卡退房处理。"""
         step = self.ctrl.state["step"]
         data = {"code": uid, "kind": "rfid", "device": "serial-rfid",
                 "card_type": card_type, "step": step}
         self.db.audit("scan", data)
         BUS.publish("scan", data)
-        if step == "card":
-            self.ctrl.on_card(uid)
-        elif step == "idle":
-            # 待机时刷卡 = 刷房卡退房（用最初接入的 USB 读卡器）
+        if step == "idle":
+            # 待机时刷卡 = 刷房卡退房（入住流程已不写卡）
             self.ctrl.on_card(uid)
             lc = getattr(self.ctrl, "last_card", None)
             if lc and lc.get("mode") == "checkout" and (lc.get("uid") or "").upper() == (uid or "").upper():
@@ -292,6 +362,13 @@ class App:
             self.camera.node, self.lock.transport,
             "webapi" if self.idcard_web else "bridge/mock",
             "serial" if self.rfid else "hid/none"))
+        # 客房助手常驻监听：开机就能喊"小芯小芯"
+        try:
+            if (self.room_voice is not None
+                    and CONF.get("room_voice", {}).get("auto_start", True)):
+                self.room_voice.start(float(CONF.get("room_voice", {}).get("seconds", 2.0)))
+        except Exception as e:
+            log("[room] 自动监听启动失败: %s" % e)
         threading.Thread(target=self._log_keeper, daemon=True, name="logkeeper").start()
 
     @staticmethod
@@ -532,7 +609,11 @@ class Handler(BaseHTTPRequestHandler):
                                               else {"mode": "bridge"}),
                                    "rfid": (APP.rfid.status() if APP.rfid
                                             else {"transport": "none"}),
-                                   "lock_driver": APP.lock.transport})
+                                   "lock_driver": APP.lock.transport,
+                                   "asr": (APP.ctrl.asr.status() if getattr(APP.ctrl, "asr", None)
+                                           else {"engine": "none"}),
+                                   "llm": ({"ready": bool(getattr(APP.ctrl.llm, "_server_ok", False))}
+                                           if getattr(APP.ctrl, "llm", None) else {"ready": False})})
             if p == "/api/workorders":
                 return self._json({"items": APP.db.workorders(20)})
             if p == "/api/audit":
@@ -616,6 +697,13 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/room/"):
                 no = p.rsplit("/", 1)[-1]
                 return self._json(APP.ctrl.choose_room(no))
+            if p == "/api/stay":
+                d = self._body()
+                return self._json(APP.ctrl.set_stay(
+                    d.get("offset", 0), d.get("nights", 1),
+                    d.get("time", "")))
+            if p == "/api/phone":
+                return self._json(APP.ctrl.set_phone(self._body().get("phone", "")))
             if p == "/api/pay":
                 return self._json(APP.ctrl.on_paycode(self._body().get("code", "MOCKPAY")))
             if p == "/api/card":
@@ -694,6 +782,80 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/voice":
                 d = self._body()
                 return self._json(APP.ctrl.voice(d.get("text", ""), d.get("room")))
+            # 真正的流式大模型问答：立刻返回 id，内容通过 SSE 逐字推送
+            if p == "/api/chat/stream":
+                d = self._body()
+                return self._json(APP.ctrl.chat_stream(d.get("text", "")))
+            if p == "/api/voice/listen":
+                d = self._body()
+                return self._json(APP.ctrl.listen(float(d.get("seconds") or 4.0)))
+            # ---------- 客房语音助手（唤醒词 小芯） ----------
+            if p == "/api/assistant/voice":
+                d = self._body()
+                rv = getattr(APP, "room_voice", None)
+                if not rv:
+                    return self._json({"ok": False, "reply": "客房语音助手未启用"})
+                text = (d.get("text") or "").strip()
+                woke, rest = rv.strip_wake(text)
+                rv.last_text = text
+                if not woke:
+                    return self._json({"ok": False, "woke": False,
+                                       "reply": "没有听到唤醒词"})
+                if not rest:
+                    r = rv._ret("我在，您请说", "唤醒", "唤醒")
+                    return self._json(dict(r, ok=True, woke=True))
+                r = rv.handle(rest, d.get("room"))
+                if r.get("kind") == "chat":
+                    v = APP.ctrl.voice(rest)
+                    r = {"reply": v.get("reply", ""), "action": v.get("action"),
+                         "kind": "chat", "ok": True}
+                return self._json(dict(r, ok=True, woke=True, text=text))
+            if p == "/api/assistant/listen":
+                d = self._body()
+                rv = getattr(APP, "room_voice", None)
+                if not rv or not rv.asr:
+                    return self._json({"ok": False, "reply": "语音识别未就绪"})
+                ok, text = rv.asr.listen(float(d.get("seconds") or 2.0))
+                if not ok:
+                    return self._json({"ok": False, "reply": text, "text": ""})
+                rv.last_text = text
+                woke, rest = rv.strip_wake(text)
+                # 按键触发时唤醒词可以不喊（本来就是你主动按的），
+                # 但说了"小芯小芯，开灯"也要能正确剥离
+                cmd = rest if woke else text
+                r = rv.handle(cmd) if cmd else rv._ret("我在，您请说", "唤醒", "唤醒")
+                if r.get("kind") == "chat" and APP.ctrl:
+                    v = APP.ctrl.voice(cmd)
+                    r = {"reply": v.get("reply", ""), "action": v.get("action"),
+                         "kind": "chat"}
+                return self._json(dict(r, ok=True, woke=True, text=text))
+            if p == "/api/assistant/start":
+                rv = getattr(APP, "room_voice", None)
+                if not rv:
+                    return self._json({"ok": False, "msg": "未启用"})
+                return self._json({"ok": rv.start()})
+            if p == "/api/assistant/stop":
+                rv = getattr(APP, "room_voice", None)
+                if rv:
+                    rv.stop()
+                return self._json({"ok": True})
+            if p == "/api/assistant/status":
+                rv = getattr(APP, "room_voice", None)
+                return self._json(rv.status() if rv else {"running": False})
+            if p == "/api/asr/file":
+                # 调试用：直接喂一段 wav，验证识别链路（不经过麦克风）
+                d = self._body()
+                path = d.get("path") or ""
+                asr = getattr(APP.ctrl, "asr", None)
+                if not asr:
+                    return self._json({"ok": False, "text": "", "msg": "ASR 未初始化"})
+                if not path or not os.path.exists(path):
+                    return self._json({"ok": False, "text": "", "msg": "文件不存在: %s" % path})
+                t0 = time.time()
+                text = asr.transcribe(path)
+                dt = time.time() - t0
+                return self._json({"ok": bool(text), "text": text,
+                                   "seconds": round(dt, 2), "file": path})
             if p == "/api/lock/open":
                 d = self._body()
                 ok, msg = APP.lock.open_door(d.get("room"), d.get("method", "kiosk"))
