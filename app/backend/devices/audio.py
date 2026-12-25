@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from ..config import VOICE_DIR
+from ..config import VOICE_DIR, CONF
 
 def _detect_card():
     """优先用 USB 声卡（外接音箱），没有就退回板载 ES8326。
@@ -66,6 +66,17 @@ class Audio:
         self._q = queue.Queue()
         self._stop = False
         self.playing = None
+        self._recent_said = []     # [(ts, text)] 最近播报过的文本（供回声过滤）
+        # 双音响路由：按 USB 序列号匹配 PipeWire sink 的 node.name
+        _a = (CONF.get("audio") or {}) if isinstance(CONF, dict) else {}
+        self.kiosk_serial = str(_a.get("kiosk_serial") or "")
+        self.room_serial = str(_a.get("room_serial") or "")
+        self.kiosk_sink = ""
+        self.room_sink = ""
+        self._resolve_sinks()
+        if self.kiosk_sink or self.room_sink:
+            self.log("[audio] 音响路由: 一体机=%s 房间=%s"
+                     % (self.kiosk_sink or "-", self.room_sink or "-"))
         self._ensure_usb_sink()
         threading.Thread(target=self._worker, daemon=True, name="audio").start()
         threading.Thread(target=self._sink_watch, daemon=True, name="audio-sink").start()
@@ -81,6 +92,41 @@ class Audio:
         env.setdefault("XDG_RUNTIME_DIR", "/run/user/" + self.run_uid)
         return subprocess.run(cmd, capture_output=True, text=True,
                               env=env, timeout=timeout).stdout
+
+    def _resolve_sinks(self):
+        """把序列号解析成当前 PipeWire sink 的 node.name（重启后节点序号会变）。"""
+        try:
+            out = self._wpctl(["status"])
+        except Exception:
+            return
+        if not out:
+            return
+        ids = []
+        in_sinks = False
+        for line in out.splitlines():
+            if "Sinks:" in line:
+                in_sinks = True
+                continue
+            if in_sinks and ("Sources:" in line or "Sink endpoints" in line):
+                break
+            if not in_sinks:
+                continue
+            m = re.search(r"(\d+)\.\s+(.+)$", line)
+            if m:
+                ids.append(m.group(1))
+        for sid in ids:
+            try:
+                insp = self._wpctl(["inspect", sid])
+            except Exception:
+                continue
+            m = re.search(r'node\.name\s*=\s*"([^"]+)"', insp or "")
+            if not m:
+                continue
+            name = m.group(1)
+            if self.kiosk_serial and self.kiosk_serial in name:
+                self.kiosk_sink = name
+            if self.room_serial and self.room_serial in name:
+                self.room_sink = name
 
     def _ensure_usb_sink(self):
         """开机后 PipeWire 默认输出会回到板载声卡（没接喇叭），这里自动切到 USB 音箱。
@@ -108,7 +154,8 @@ class Audio:
             m = re.search(r"(\d+)\.\s+(.+)$", line)
             if not m:
                 continue
-            if line.strip().startswith("*"):
+            # 注意：wpctl 的树形前缀是 "│  *   74. ..."，strip 后还是 "│"，不能用 startswith("*")
+            if re.match(r"^\s*[│|]?\s*\*", line):
                 cur_default = m.group(1)
             if "usb" in m.group(2).lower():
                 usb_id = m.group(1)
@@ -134,6 +181,8 @@ class Audio:
         while not self._stop:
             ok = False
             try:
+                if not self.kiosk_sink or not self.room_sink:
+                    self._resolve_sinks()
                 ok = self._ensure_usb_sink()
             except Exception:
                 ok = False
@@ -144,62 +193,77 @@ class Audio:
         h = hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
         return os.path.join(VOICE_DIR, "%s.wav" % h)
 
-    def synth(self, text, force=False):
-        """合成语音；已有缓存则直接复用。
+    def _cache_hit(self, text):
+        """查缓存：新格式 .mp3（快）和旧格式 .wav 都认。"""
+        base = self.wav_path(text)[:-4]
+        for ext in (".mp3", ".wav"):
+            p = base + ext
+            if os.path.exists(p) and os.path.getsize(p) > 1000:
+                return p
+        return None
 
-        优先用 edge-tts（微软在线语音，中文自然），失败再退回 espeak。
-        espeak 的 cmn 音色实测读不出正确中文（会被读成英文音节），只当兜底。
-        统一重采样到 48kHz 单声道（ES8326 不接受 22.05kHz 直出）。
+    def _edge_api_mp3(self, text):
+        """同进程调 edge_tts 的 Python API → 返回 mp3 字节。
+
+        实测（K1 板）：子进程 `python -m edge_tts` 要 ~4.8s（还要 ffmpeg 0.7s 转 wav）；
+        同进程 API 只要 ~1.7s，且 pw-play 能直接播 mp3 → 每次新句子省 ~3.5~4 秒。
         """
-        path = self.wav_path(text)
-        if os.path.exists(path) and os.path.getsize(path) > 1000 and not force:
-            return path
-        if not self.ffmpeg:
-            self.log("[audio] 缺少 ffmpeg，无法合成")
+        import asyncio
+        import edge_tts
+
+        async def _collect():
+            comm = edge_tts.Communicate(text, self.edge_voice)
+            buf = bytearray()
+            async for ch in comm.stream():
+                if ch.get("type") == "audio":
+                    buf.extend(ch["data"])
+            return bytes(buf)
+
+        try:
+            return asyncio.run(_collect())
+        except Exception as e:
+            self.log("[audio] edge-tts API 失败: %s" % str(e)[:120])
             return None
+
+    def synth(self, text, force=False):
+        """合成语音；已有缓存直接复用。
+
+        优先 edge-tts（在线，中文自然；同进程 API，缓存 mp3），失败再 espeak 兜底。
+        """
+        base = self.wav_path(text)[:-4]
+        if not force:
+            hit = self._cache_hit(text)
+            if hit:
+                return hit
 
         # ---- 1) edge-tts（在线，中文自然）----
         if self.edge_tts:
-            import tempfile as _tf
-            mp3 = os.path.join(_tf.gettempdir(), os.path.basename(path) + ".mp3")
-            # 子进程必须用系统包，不能被 HOME 指向的用户目录里的旧版本顶掉
-            env = dict(os.environ)
-            env['PYTHONNOUSERSITE'] = '1'
-            env['HOME'] = '/root'
-            for attempt in (1, 2):
-                try:
-                    r = subprocess.run([sys.executable, "-m", "edge_tts",
-                                        "--voice", self.edge_voice,
-                                        "--text", text, "--write-media", mp3],
-                                       capture_output=True, text=True, timeout=40, env=env)
-                    if r.returncode != 0:
-                        self.log("[audio] edge-tts 返回 %s: %s"
-                                 % (r.returncode, (r.stderr or "")[:120]))
-                        continue
-                    if os.path.exists(mp3) and os.path.getsize(mp3) > 1000:
-                        out = path
-                        try:
-                            if not os.access(os.path.dirname(path), os.W_OK):
-                                out = os.path.join(_tf.gettempdir(), os.path.basename(path))
-                        except Exception:
-                            out = path
-                        subprocess.run([self.ffmpeg, "-loglevel", "error", "-y", "-i", mp3,
-                                        "-ar", "48000", "-ac", "1", out], check=True,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       timeout=20)
-                        try:
-                            os.remove(mp3)
-                        except OSError:
-                            pass
-                        if os.path.exists(out):
-                            return out
-                except Exception as e:
-                    self.log("[audio] edge-tts 第%d次失败: %s" % (attempt, str(e)[:100]))
+            mp3_path = base + ".mp3"
+            for attempt in (1, 2, 3):
+                data = self._edge_api_mp3(text)
+                if data and len(data) > 1000:
+                    try:
+                        with open(mp3_path, "wb") as f:
+                            f.write(data)
+                        return mp3_path
+                    except Exception as e:
+                        self.log("[audio] 写 mp3 缓存失败: %s" % str(e)[:80])
+                        break
+                time.sleep(0.6)
+            self.log("[audio] edge-tts 3 次都失败: %s" % text[:20])
 
-        # ---- 2) espeak 兜底（离线）----
+        # ---- 2) espeak 兜底（离线，音质差）----
+        path = base + ".wav"
+        if not self.ffmpeg:
+            self.log("[audio] 缺少 ffmpeg，无法合成")
+            return None
+        # 不能写进 md5 缓存 path：否则 edge-tts 偶发失败一次，这句就永远缓存成 espeak 的坏音。
+        # 写临时文件、不缓存，下次还会再试 edge-tts。
         if not self.espeak:
             return None
+        import tempfile as _tf2
         raw = path + ".raw"
+        fb = os.path.join(_tf2.gettempdir(), "tts_fb_" + os.path.basename(path))
         try:
             subprocess.run([self.espeak, "-v", "cmn", "-s", "150", "-p", "55",
                             "-w", raw, text], check=True,
@@ -209,24 +273,31 @@ class Audio:
             return None
         try:
             subprocess.run([self.ffmpeg, "-loglevel", "error", "-y", "-i", raw,
-                            "-ar", "48000", "-ac", "1", path], check=True,
+                            "-ar", "48000", "-ac", "1", fb], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
             os.remove(raw)
-            return path if os.path.exists(path) else None
+            self.log("[audio] edge-tts 失败，降级 espeak（不缓存）: %s" % text[:18])
+            return fb if os.path.exists(fb) else None
         except Exception as e:
             self.log("[audio] resample failed: %s" % e)
             return raw if os.path.exists(raw) else None
 
-    def say(self, text, priority=False):
+    def say(self, text, priority=False, sink=None):
+        """sink=None 时走 kiosk 音响（一体机）；客房语音传 room_sink。"""
         if not text:
             return
-        self._q.put(("say", text))
+        try:
+            self._recent_said.append((time.time(), text))
+            self._recent_said[:] = self._recent_said[-20:]
+        except Exception:
+            pass
+        self._q.put(("say", text, sink))
         if priority:
             self.flush()
 
-    def play_file(self, path):
+    def play_file(self, path, sink=None):
         if path and os.path.exists(path):
-            self._q.put(("play", path))
+            self._q.put(("play", path, sink))
 
     def flush(self):
         while True:
@@ -243,13 +314,23 @@ class Audio:
 
     def _worker(self):
         while not self._stop:
-            kind, val = self._q.get()
+            item = self._q.get()
+            kind, val = item[0], item[1]
+            sink = item[2] if len(item) > 2 else None
             try:
+                _t0 = time.time()
                 path = val if kind == "play" else self.synth(val)
+                if kind == "say":
+                    self.log("[audio] tts %.2fs %s" % (time.time() - _t0,
+                                                       os.path.basename(path or "-")))
                 if not path or not self.aplay:
                     continue
                 if self.pwplay:
-                    cmd = [self.pwplay, path]
+                    target = sink or self.kiosk_sink
+                    cmd = [self.pwplay]
+                    if target:
+                        cmd += ["--target", target]
+                    cmd.append(path)
                     if os.geteuid() == 0 and self.setpriv:
                         cmd = [self.setpriv, "--reuid=" + self.run_uid,
                                "--regid=" + self.run_uid, "--init-groups"] + cmd

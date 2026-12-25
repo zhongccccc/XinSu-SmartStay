@@ -69,7 +69,7 @@
           <h2>请将二代身份证<br>放在读卡区</h2>
           <p class="hint" id="identHint">芯片面朝上，平放于感应区，保持 6 秒</p>
           <div class="progress"><div class="bar" id="identBar"></div></div>
-          <button class="link" id="btnMockId">演示：模拟刷卡</button>
+          <button class="link" id="btnMockId" style="display:none">演示：模拟刷卡（决赛版已关闭）</button>
         </div>
       </div>
     </section>
@@ -88,7 +88,8 @@
           <h2>请正对摄像头</h2>
           <p class="hint" id="faceHint">保持面部在框内，端侧完成活体与比对，数据不出本机</p>
           <button class="cta small" id="btnFace">立即识别</button>
-            <button class="ghost small" id="btnFaceSkip">跳过人脸（测试）</button>
+          <div class="face-result" id="faceResult"></div>
+          <button class="ghost small" id="btnFaceReview" style="display:none">人工复核通过（工作人员）</button>
         </div>
       </div>
     </section>
@@ -152,7 +153,7 @@
       </div>
     </section>
 
-    <!-- 联系方式（手机号或邮箱） -->
+    <!-- 联系方式（手机号） -->
     <section class="screen" id="scr-phone">
       <div class="step-body">
         <div class="step-left">
@@ -165,9 +166,6 @@
         <div class="step-right">
           <h2 id="phoneTitle">请输入手机号<br>用于接收开门码</h2>
           <p class="hint" id="phoneHint">入住完成后，开门码会发送到这个号码</p>
-          <div class="phone-actions">
-            <button class="seg" id="btnUseEmail">改用邮箱接收</button>
-          </div>
         </div>
       </div>
     </section>
@@ -223,6 +221,25 @@
       </div>
     </section>
 
+    <!-- 待处理：门锁未确认授权 / 退房时门锁撤销失败 -->
+    <section class="screen" id="scr-pending">
+      <div class="done-wrap">
+        <div class="done-icon warn">!</div>
+        <div class="done-room"><small>房间</small><b id="pendRoom">----</b></div>
+        <div class="done-info">
+          <div><span>临时开门码</span><b id="pendCode" class="bigcode">------</b></div>
+          <div><span>门锁状态</span><b id="pendLock">待处理</b></div>
+        </div>
+        <div class="done-warn">
+          <div class="dw-title" id="pendTitle">门锁未确认，尚未授权</div>
+          <div class="dw-text" id="pendMsg">请到前台由工作人员处理；该房间已为您保留，暂不会再次出售。</div>
+        </div>
+        <div class="done-actions">
+          <button class="cta small" id="btnPendFinish">返回待机</button>
+        </div>
+      </div>
+    </section>
+
     <!-- 刷卡退房结果 -->
     <div class="exitmask" id="checkoutOk">
       <div class="co-ok-box">
@@ -232,15 +249,33 @@
         <div class="co-ok-sub" id="coSub">开门凭证已作废</div>
       </div>
     </div>
-    <!-- 退房引导：请刷卡 -->
+    <!-- 退房：输入手机号 -->
+    <div class="exitmask" id="coPhone">
+      <div class="pinbox">
+        <div class="pintitle">办理退房 · 输入手机号</div>
+        <div class="pindisp" id="coPhoneDisp">— — — — — — — — — — —</div>
+        <div class="pinmsg" id="coPhoneMsg">请输入办理入住时登记的手机号</div>
+        <div class="pingrid">
+          <button data-p="1">1</button><button data-p="2">2</button><button data-p="3">3</button>
+          <button data-p="4">4</button><button data-p="5">5</button><button data-p="6">6</button>
+          <button data-p="7">7</button><button data-p="8">8</button><button data-p="9">9</button>
+          <button data-p="del">删</button><button data-p="0">0</button><button data-p="ok">确定</button>
+        </div>
+        <div class="guide-actions">
+          <button class="ghost" id="coPhoneClose">取消</button>
+          <button class="ghost" id="coPhoneCode">用开门码退房</button>
+        </div>
+      </div>
+    </div>
+    <!-- 退房引导（刷卡已取消，保留说明） -->
     <div class="exitmask" id="coGuide">
       <div class="pinbox co-guide">
         <div class="pintitle">办理退房</div>
         <div class="guide-card"><div class="guide-card-icon">▣</div><div class="guide-card-wave"></div></div>
-        <div class="guide-main">请将房卡放在读卡区</div>
-        <div class="guide-sub">系统会自动识别您的房间并作废开门凭证</div>
+        <div class="guide-main">请输入办理入住时的手机号</div>
+        <div class="guide-sub">系统会按手机号找到您的房间并作废开门凭证</div>
         <div class="guide-actions">
-          <button class="ghost" id="coGuidePick">没有房卡？输入开门码</button>
+          <button class="ghost" id="coGuidePick">用开门码退房</button>
           <button class="ghost" id="coGuideClose">取消</button>
         </div>
       </div>

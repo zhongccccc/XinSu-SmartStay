@@ -39,7 +39,8 @@ function showStep(step) {
   $$('.screen').forEach((el) => el.classList.remove('on'));
   const map = { idle: 'scr-idle', ident: 'scr-ident', face: 'scr-face', room: 'scr-room',
                 stay: 'scr-stay',
-                phone: 'scr-phone', pay: 'scr-pay', issue: 'scr-issue', done: 'scr-done' };
+                phone: 'scr-phone', pay: 'scr-pay', issue: 'scr-issue', done: 'scr-done',
+                pending: 'scr-pending' };
   const el = document.getElementById(map[step] || 'scr-idle');
   if (el) el.classList.add('on');
   if (step !== 'stay') STAY_SYNCED = false;
@@ -50,7 +51,7 @@ function showStep(step) {
 
   // 返回键：待机页没有上级；下发门锁是瞬态步骤，也不显示
   const back = $('#btnBack');
-  if (back) back.classList.toggle('hide', step === 'idle' || step === 'issue');
+  if (back) back.classList.toggle('hide', step === 'idle' || step === 'issue' || step === 'pending');
 
   const idx = STEP_ORDER.indexOf(step);
   $$('#steps i').forEach((i) => {
@@ -61,6 +62,28 @@ function showStep(step) {
       if (k === idx) i.classList.add('on');
     }
   });
+}
+
+/* ---------- 人脸核验明细展示（有效帧 / 相似度 / 判定 / 耗时） ---------- */
+function faceInfoText(info) {
+  if (!info) return '';
+  const dec = info.decision || '';
+  let word = '判定 —';
+  let cls = '';
+  if (dec === 'pass' || dec === 'manual') { word = '判定 通过'; cls = 'ok'; }
+  else if (dec === 'review') { word = '判定 灰区 → 转人工复核'; cls = 'review'; }
+  else if (dec === 'retry') { word = '判定 未通过（可重试）'; cls = 'bad'; }
+  else if (dec === 'error') { word = '判定 异常'; cls = 'bad'; }
+  const parts = ['<span class="' + cls + '">' + word + '</span>'];
+  if (info.frames != null) parts.push('有效帧 <b>' + (info.valid != null ? info.valid : '?') + '/' + info.frames + '</b>');
+  if (typeof info.score === 'number') parts.push('相似度 <b>' + info.score.toFixed(3) + '</b>');
+  if (info.ms != null) parts.push('耗时 <b>' + (Number(info.ms) / 1000).toFixed(2) + 's</b>');
+  return parts.join(' · ');
+}
+function paintFaceInfo(info) {
+  const el = document.getElementById('faceResult');
+  if (!el) return;
+  el.innerHTML = info ? faceInfoText(info) : '';
 }
 
 function render(state) {
@@ -78,12 +101,26 @@ function render(state) {
   const cs = document.querySelector('.call-staff');
   if (cs) cs.style.display = (step === 'idle') ? '' : 'none';
   if (step === 'pay') { $('#payAmount').textContent = state.price || state.total || 0; }
+  if (step === 'pending') {
+    // 待处理：门锁未确认（lock）或 退房时门锁撤销失败（revoke）
+    const kind = state.pending_kind || 'lock';
+    $('#pendRoom').textContent = state.pending_room || (state.room && state.room.no) || '----';
+    $('#pendCode').textContent = state.lock_code || '------';
+    $('#pendLock').textContent = kind === 'revoke' ? '撤销失败' : '未授权 · 待处理';
+    $('#pendTitle').textContent = kind === 'revoke' ? '退房未完成，待前台处理' : '门锁未确认，尚未授权';
+    $('#pendMsg').textContent = kind === 'revoke'
+      ? '门锁凭证撤销失败，该房间暂不可再次出售。请联系前台工作人员处理（可稍后重试退房）。'
+      : '门锁未响应：开门码已生成但尚未授权。请到前台由工作人员人工核验；该房间已为您保留。';
+  }
   if (step === 'done') {
     // 完成页不能盖着键盘，否则挡住房号和开门码
     try { if (typeof OSK !== 'undefined') OSK.close(); } catch (_) {}
     $('#doneRoom').textContent = (state.room && state.room.no) || '----';
     $('#doneCode').textContent = state.lock_code || '------';
-    $('#doneLock').textContent = '已授权';
+    // 门锁状态：只有门锁确认成功才显示「已授权」
+    const lockOK = state.lock_ok !== false;
+    $('#doneLock').textContent = lockOK ? '已授权' : '未授权 · 待处理';
+    $('#doneLock').style.color = lockOK ? '' : '#ffb020';
     renderSms(state);
   }
   if (step === 'ident') {
@@ -111,6 +148,11 @@ function render(state) {
         fh.style.color = '';
       }
     }
+    /* 实时的核验结果明细（有效帧 / 相似度 / 判定 / 耗时） */
+    paintFaceInfo(state.face_info || (state.face && typeof state.face === 'object' ? state.face : null));
+    /* 灰区 → 转人工复核；复核按钮只对 staff/admin 模式可见 */
+    const fr = $('#btnFaceReview');
+    if (fr) fr.style.display = ((state.face_review && document.body.classList.contains('staff')) ? '' : 'none');
   } else if (LAST_STEP === 'face') {
     window.__autoFaceOnce = false;      /* 下次进人脸页重新自动放行 */
     const img = $('#camImg');
@@ -159,10 +201,9 @@ function renderRooms(state) {
   });
 }
 
-/* ---------- 联系方式（手机号 或 邮箱） ---------- */
+/* ---------- 联系方式（手机号） ---------- */
 let PHONE_BUF = '';
 
-let PHONE_MODE = 'phone';   // phone | email
 
 /* ========== 统一屏幕键盘 ========== */
 const OSK = {
@@ -191,7 +232,8 @@ const OSK = {
     return true;
   },
 
-  open({ mode = 'num', title = '输入', value = '', onChange = null, onDone = null, max = 40 }) {
+  open({ mode = 'num', title = '输入', value = '', onChange = null, onDone = null, max = 40,
+         allowText = true }) {
     if (!this.el) this.init();
     if (!this.el) { try { toast('键盘元素未找到'); } catch (_) {} return; }
     this.mode = mode;
@@ -200,8 +242,13 @@ const OSK = {
     this.onChange = onChange;
     this.onDone = onDone;
     this.max = max;
+    this.allowText = allowText;
     document.getElementById('oskTitle').textContent = title;
-    if (this.layerBtn) this.layerBtn.textContent = (mode === 'num') ? 'ABC' : '123';
+    if (this.layerBtn) {
+      // 纯数字输入（手机号）不需要 ABC/123 切换
+      this.layerBtn.style.display = allowText ? '' : 'none';
+      this.layerBtn.textContent = (mode === 'num') ? 'ABC' : '123';
+    }
     this.render();
     this.sync();
     this.el.classList.add('on');
@@ -218,6 +265,7 @@ const OSK = {
   isOpen() { return this.el && this.el.classList.contains('on'); },
 
   setMode(m) {
+    if (this.allowText === false && m !== 'num') return;
     this.mode = m;
     if (this.layerBtn) this.layerBtn.textContent = (m === 'num') ? 'ABC' : '123';
     this.render();
@@ -295,31 +343,16 @@ const OSK = {
 function renderPhoneDisplay() {
   const d = document.getElementById('phoneDisplay');
   if (!d) return;
-  if (PHONE_MODE === 'phone') {
-    d.textContent = PHONE_BUF.padEnd(11, '_').split('').join('');
-  } else {
-    d.textContent = PHONE_BUF || '输入邮箱地址';
-  }
+  d.textContent = PHONE_BUF.padEnd(11, '_');
   d.classList.toggle('typing', PHONE_BUF.length > 0);
 }
 
 function applyPhoneMode() {
-  const isMail = PHONE_MODE === 'email';
-  const label = document.getElementById('phoneLabel');
-  const title = document.getElementById('phoneTitle');
-  const hint = document.getElementById('phoneHint');
-  const toggle = document.getElementById('btnUseEmail');
-  if (label) label.textContent = isMail ? '邮箱' : '手机号';
-  if (title) title.innerHTML = isMail ? '请输入邮箱<br>用于接收开门码' : '请输入手机号<br>用于接收开门码';
-  if (hint) hint.textContent = isMail
-    ? '开门码和房号会发到这个邮箱（个人邮箱即可）'
-    : '入住完成后，开门码会发送到这个号码';
-  if (toggle) toggle.textContent = isMail ? '改用手机号接收' : '改用邮箱接收';
   PHONE_BUF = '';
   renderPhoneDisplay();
   const sub = document.getElementById('phoneErr');
   if (sub) {
-    sub.textContent = isMail ? '请输入邮箱地址，例如 name@qq.com' : '请输入 11 位手机号';
+    sub.textContent = '请输入 11 位手机号';
     sub.classList.remove('err');
   }
   openPhoneOSK();
@@ -327,30 +360,30 @@ function applyPhoneMode() {
 
 function openPhoneOSK() {
   // 已经为该页打开过就只同步，避免状态推送时反复重开
-  if (OSK.isOpen() && OSK.title === (PHONE_MODE === 'email' ? '邮箱' : '手机号')) {
+  if (OSK.isOpen() && OSK.title === '手机号') {
     OSK.setValue(PHONE_BUF);
     return;
   }
   OSK.open({
-    mode: PHONE_MODE === 'email' ? 'text' : 'num',
-    title: PHONE_MODE === 'email' ? '邮箱' : '手机号',
+    mode: 'num',
+    title: '手机号',
     value: PHONE_BUF,
-    max: PHONE_MODE === 'email' ? 40 : 11,
+    max: 11,
+    allowText: false,
     onChange: (v) => { PHONE_BUF = v; renderPhoneDisplay(); },
     onDone: () => submitPhone(),
   });
 }
 
 function validPhone(v) { return /^1[3-9]\d{9}$/.test(v); }
-function validMail(v) { return /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(v); }
 
 let PHONE_BUSY = false;
 async function submitPhone() {
   if (PHONE_BUSY) return;
   const sub = document.getElementById('phoneErr');
-  const ok = PHONE_MODE === 'email' ? validMail(PHONE_BUF) : validPhone(PHONE_BUF);
+  const ok = validPhone(PHONE_BUF);
   if (!ok) {
-    if (sub) { sub.textContent = PHONE_MODE === 'email' ? '邮箱格式不对，请检查' : '请输入正确的 11 位手机号'; sub.classList.add('err'); }
+    if (sub) { sub.textContent = '请输入正确的 11 位手机号'; sub.classList.add('err'); }
     return;
   }
   PHONE_BUSY = true;
@@ -468,9 +501,7 @@ function renderPhone(state) {
   renderPhoneDisplay();
   const sub = document.getElementById('phoneErr');
   if (sub && !PHONE_BUF) {
-    sub.textContent = PHONE_MODE === 'email'
-      ? '请输入邮箱地址，例如 name@qq.com'
-      : '请输入 11 位手机号';
+    sub.textContent = '请输入 11 位手机号';
     sub.classList.remove('err');
   }
   openPhoneOSK();
@@ -491,12 +522,10 @@ function renderSms(state) {
   if (!el) return;
   const st = String(state.sms_status || '');
   const ph = maskPhone(state.phone);
-  const isMail = String(state.phone || '').indexOf('@') > 0;
-  const where = isMail ? '邮箱 ' : '手机 ';
   if (st === 'sent') {
-    el.textContent = '开门码已发送到' + where + ph + '，也可直接在门锁键盘输入';
+    el.textContent = '开门码已发送到手机 ' + ph + '，也可直接在门锁键盘输入';
   } else if (st.indexOf('failed') === 0) {
-    el.textContent = '开门码未能发送到' + where + ph + '，请拍照留存本页开门码';
+    el.textContent = '开门码未能发送到手机 ' + ph + '，请拍照留存本页开门码';
   } else {
     el.textContent = '到房间后在门锁键盘上输入开门码即可开锁';
   }
@@ -504,13 +533,6 @@ function renderSms(state) {
 
 document.addEventListener('DOMContentLoaded', () => {
   bindStay();
-  const t = document.getElementById('btnUseEmail');
-  if (t) {
-    t.onclick = () => {
-      PHONE_MODE = (PHONE_MODE === 'phone') ? 'email' : 'phone';
-      applyPhoneMode();
-    };
-  }
   // 语音输入框：点一下就弹统一键盘
   const say = document.getElementById('sayInput');
   if (say) {
@@ -579,9 +601,13 @@ window.__ES = es;
   });
   es.addEventListener('voice', (e) => {
     const d = JSON.parse(e.data).data;
+    // 客房屏的对话不显示在一体机的语音面板里（双屏对话分开）
+    if (d.source === 'room') return;
     addMsgOnce(d.id, d.text, 'me');
     addMsgOnce(d.id, d.reply, 'bot');
-    openSheet(true);
+    // 双屏分工：客房语音对话显示在客房智能屏(/room)上，一体机不再自动弹语音面板
+    // （仍可点右上角「语音服务」手动打开）
+    // openSheet(true);
   });
   es.addEventListener('card_door', (e) => {
     let d = {};
@@ -638,8 +664,33 @@ function toast(text) {
 }
 
 /* ---------- 交互 ---------- */
-$('#btnStart').onclick = async () => { resetRoomGrid(); await api('/api/session/start'); };
-$('#btnBack').onclick = async () => { await api('/api/back', {}); };
+/* 顶部按钮统一用 pointerdown 绑定（这块触摸屏常常只出 pointerdown、不出 click）。
+   bindTap 定义在下方，这里用内联等价写法，避免依赖加载顺序。 */
+function tapBind(el, fn) {
+  if (!el) return;
+  let lastDown = 0;
+  el.addEventListener('pointerdown', (ev) => {
+    lastDown = Date.now();
+    if (ev.cancelable) ev.preventDefault();
+    fn(ev);
+  }, { passive: false });
+  el.addEventListener('click', (ev) => {
+    if (Date.now() - lastDown < 800) return;
+    ev.preventDefault();
+    fn(ev);
+  });
+}
+
+let __backBusy = false;
+tapBind(document.getElementById('btnBack'), async () => {
+  if (__backBusy) return;
+  __backBusy = true;
+  try { await api('/api/back', {}); } catch (_) {} finally { __backBusy = false; }
+});
+tapBind(document.getElementById('btnStart'), async () => {
+  resetRoomGrid(); await api('/api/session/start');
+});
+
 $('#btnMockId').onclick = () => api('/api/idcard/mock');
 $('#btnMockPay').onclick = () => api('/api/pay', { code: 'MOCKPAY' + Date.now() });
 $('#btnFinish').onclick = async () => { resetRoomGrid(); await api('/api/reset'); };   /* 只回待机，保留门锁凭证 */
@@ -690,6 +741,24 @@ function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
     timer = setInterval(tick, 1000);
   };
 })();
+
+/* 触摸屏点按钮常常只出 pointerdown、不出 click（现场实测），
+   所以统一用 pointerdown 立即响应，click 作为兜底并去重。 */
+function bindTap(el, fn) {
+  let lastDown = 0;
+  el.addEventListener('pointerdown', (ev) => {
+    lastDown = Date.now();
+    if (ev.cancelable) ev.preventDefault();   // 抑制 300ms click 延迟
+    fn(ev);
+  }, { passive: false });
+  el.addEventListener('click', (ev) => {
+    // 只屏蔽「同一次触摸」跟出来的 click，快速连按不受影响
+    if (Date.now() - lastDown < 800) return;
+    ev.preventDefault();
+    fn(ev);
+  });
+}
+
 /* ---------- 退房（待机页入口 + 房间列表） ---------- */
 (function bindCheckout() {
   const sheet = () => $('#checkoutSheet');
@@ -759,7 +828,7 @@ function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
   };
   $('#btnPinClose').onclick = () => mask().classList.remove('on');
   document.querySelectorAll('#pinPad .pingrid button').forEach((b) => {
-    b.onclick = async () => {
+    bindTap(b, async () => {
       const k = b.dataset.k;
       if (k === '*') { buf = ''; disp(); msg('已清空'); return; }
       if (k === '#') {
@@ -773,7 +842,7 @@ function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
         return;
       }
       if (buf.length < 6) { buf += k; disp(); }
-    };
+    });
   });
 })();
 
@@ -870,7 +939,10 @@ async function sendVoice(text) {
   if (!text.trim()) return;
   // 先走规则（开灯/送水等立即执行），没命中规则再走真正的流式大模型
   const r = await api('/api/voice', { text });
-  if (r && r.kind === 'chat' && !r.cached) {
+  // 注意：/api/voice 的 chat 分支已经把答案算好并播报了（reply 非空）。
+  // 再调 /api/chat/stream 会重复问一次大模型 → 重复气泡 + 重复播报；
+  // 只有确实没有应答（reply 为空）时才走流式兜底。
+  if (r && r.kind === 'chat' && !r.cached && !r.reply) {
     await api('/api/chat/stream', { text });
     return;
   }
@@ -894,7 +966,7 @@ $('#btnRoom').onclick = async () => {
     setTimeout(() => { b.textContent = '🛏 处理中…'; }, 5000),
   ];
   try {
-    const r = await api('/api/assistant/listen', { seconds: 3 });
+    const r = await api('/api/assistant/listen', { seconds: 3, source: 'kiosk' });
     if (r && r.text) {
       addMsgOnce((r.id || Date.now()) + '-r', r.text, 'me');
       addMsgOnce((r.id || Date.now()) + '-ra', r.reply || '（没有听到小芯）', 'bot');
@@ -987,6 +1059,9 @@ setTimeout(() => {
     });
   } catch (_) {}
 }, 1200);
+/* 触摸日志：仅 ?debug=1 时启用。
+   否则每次点击都会多发两个请求，后端忙时会明显拖慢键盘响应。 */
+if (/[?&]debug=1/.test(location.search)) {
 document.addEventListener('pointerdown', (e) => {
   try {
     fetch('/api/debug/click', {
@@ -1005,6 +1080,7 @@ document.addEventListener('click', (e) => {
     });
   } catch (_) {}
 }, true);
+}
 
 
 /* 前台模式：URL 带 ?staff=1 才显示调试按钮 */
@@ -1026,7 +1102,11 @@ if (/[?&]admin=1/.test(location.search)) {
     try { api('/api/checkout/guide', {}); } catch (_) {}
   });
 
-  entry.onclick = () => guide.classList.add('on');
+  entry.onclick = () => {
+    try { api('/api/checkout/guide', {}); } catch (_) {}
+    if (window.__openCoPhone) window.__openCoPhone();
+    else guide.classList.add('on');
+  };
   const close = document.getElementById('coGuideClose');
   if (close) close.onclick = () => guide.classList.remove('on');
   const pick = document.getElementById('coGuidePick');
@@ -1097,13 +1177,86 @@ if (/[?&]co=1/.test(location.search)) {
   };
 
   mask.querySelectorAll('.pingrid button').forEach((b) => {
-    b.onclick = () => {
+    bindTap(b, () => {
       const k = b.dataset.c;
       if (k === '*') buf = buf.slice(0, -1);
       else if (k === '#') { submit(); return; }
       else if (buf.length < 6) buf += k;
       render();
-    };
+    });
+  });
+})();
+
+/* 退房：凭手机号（替代原刷卡退房） */
+(function bindCoPhone() {
+  const mask = document.getElementById('coPhone');
+  if (!mask) return;
+  const disp = document.getElementById('coPhoneDisp');
+  const msgEl = document.getElementById('coPhoneMsg');
+  let buf = '';
+
+  const render = () => { disp.textContent = buf.padEnd(11, '—').split('').join(' '); };
+  const msg = (t, bad) => {
+    msgEl.textContent = t;
+    msgEl.className = 'pinmsg' + (bad ? ' err' : '');
+  };
+
+  window.__openCoPhone = () => {
+    buf = '';
+    render();
+    msg('请输入办理入住时登记的手机号');
+    mask.classList.add('on');
+  };
+
+  const close = document.getElementById('coPhoneClose');
+  if (close) close.onclick = () => mask.classList.remove('on');
+
+  const toCode = document.getElementById('coPhoneCode');
+  if (toCode) toCode.onclick = () => {
+    mask.classList.remove('on');
+    const g = document.getElementById('coGuidePick');
+    if (g) g.click();
+  };
+
+  const submit = async () => {
+    if (buf.length !== 11) { msg('请输入完整的 11 位手机号', true); return; }
+    msg('正在办理…');
+    let r = null;
+    try {
+      r = await api('/api/checkout', { phone: buf });
+    } catch (_) {
+      msg('网络异常，请重试', true);
+      return;
+    }
+    if (!r || !r.ok) {
+      msg((r && r.msg) || '退房失败，请核对手机号', true);
+      buf = '';
+      render();
+      return;
+    }
+    mask.classList.remove('on');
+    const ok = document.getElementById('checkoutOk');
+    const icon = document.getElementById('coIcon');
+    if (icon) icon.textContent = '✓';
+    document.getElementById('coTitle').textContent = '退房成功';
+    document.getElementById('coRoom').textContent = r.room || '';
+    document.getElementById('coSub').textContent = '开门凭证已作废，欢迎再次光临';
+    if (ok) {
+      ok.classList.add('on');
+      clearTimeout(window.__coTimer);
+      window.__coTimer = setTimeout(() => ok.classList.remove('on'), 6000);
+    }
+    try { resetRoomGrid(); } catch (_) {}
+  };
+
+  mask.querySelectorAll('.pingrid button').forEach((b) => {
+    bindTap(b, () => {
+      const k = b.dataset.p;
+      if (k === 'del') { buf = buf.slice(0, -1); render(); return; }
+      if (k === 'ok') { submit(); return; }
+      if (buf.length < 11) { buf += k; render(); }
+      if (buf.length === 11) submit();
+    });
   });
 })();
 
@@ -1267,6 +1420,7 @@ if (/[?&]svc=1/.test(location.search)) {
     if (typeof renderDevices === 'function') renderDevices(DEVICES);
     const s = $id('checkoutSheet'); if (s) s.classList.remove('on');
     const c = $id('coConfirm'); if (c) c.classList.remove('on');
+    try { if (STATE) render(STATE); } catch (_) {}
     try { toast('已退出管理员模式'); } catch (_) {}
   };
 
@@ -1346,6 +1500,7 @@ if (/[?&]cosheet=1/.test(location.search)) {
       document.body.classList.add('staff');
       document.body.classList.add('admin');
       if (typeof renderDevices === 'function') renderDevices(DEVICES);
+      try { if (STATE) render(STATE); } catch (_) {}
       try { toast('已进入管理员模式'); } catch (_) {}
     }
   });
@@ -1393,23 +1548,65 @@ if (/[?&]cosheet=1/.test(location.search)) {
         res = await api('/api/face', { capture: true });
       } catch (_) {}
       const st = res || STATE || {};
-      if (st.step && st.step !== 'face') return;      /* 通过，页面会切走 */
-      /* 没通过：恢复按钮并说明原因 */
+      const f0 = (st.face && typeof st.face === 'object') ? st.face : {};
+      if (st.step && st.step !== 'face') {
+        /* 通过：页面会切走；顺手 toast 一下结果（相似度/有效帧/耗时） */
+        try {
+          toast('人脸核验通过 · 相似度 ' + (f0.score != null ? Number(f0.score).toFixed(2) : '--')
+                + ' · ' + (f0.valid != null ? (f0.valid + '/' + f0.frames + ' 帧') : '')
+                + ' · ' + ((Number(f0.ms || 0)) / 1000).toFixed(2) + 's');
+        } catch (_) {}
+        return;
+      }
+      /* 没通过：恢复按钮并说明原因 + 展示明细（有效帧/相似度/判定/耗时） */
       btn.disabled = false;
       btn.textContent = '重新识别';
-      const f = (st.face) || {};
+      const f = (st.face && typeof st.face === 'object') ? st.face : ((st.face_info) || {});
+      paintFaceInfo(f);
       const why = f.reason || st.face_reason || '未通过，请正对摄像头再试一次';
-      const sc = (typeof f.score === 'number') ? `（相似度 ${f.score.toFixed(2)}）` : '';
       if (hint) {
-        hint.textContent = why + sc;
-        hint.style.color = '#ff9aa8';
+        hint.textContent = why;
+        hint.style.color = (f.decision === 'review') ? '#ffb020' : '#ff9aa8';
       }
+      if (f.decision === 'review' && STATE) { STATE.face_review = true; try { render(st); } catch (_) {} }
     };
 
     doVerify();
   });
 })();
 
+
+/* ---------- 灰区 → 转人工复核（仅 staff/admin 模式可操作） ---------- */
+(function bindFaceReview() {
+  const btn = document.getElementById('btnFaceReview');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    if (!document.body.classList.contains('staff')) {
+      try { toast('请工作人员操作'); } catch (_) {}
+      return;
+    }
+    if (!STATE || STATE.step !== 'face' || !STATE.face_review) return;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/face/review', { approve: true, by: 'staff' });
+      if (r && r.step) {
+        render(r);
+        try { toast('人工复核通过，继续办理'); } catch (_) {}
+      }
+    } catch (_) {}
+    btn.disabled = false;
+  });
+})();
+
+/* ---------- 待处理页：返回待机 ---------- */
+(function bindPendingFinish() {
+  const b = document.getElementById('btnPendFinish');
+  if (!b) return;
+  b.addEventListener('click', async () => {
+    try { const r = await api('/api/reset', {}); if (r && r.step) render(r); } catch (_) {}
+  });
+})();
 
 /* ---------- 人脸页：跳过人脸（测试用，按下即触发） ----------
    现场实测：这块触摸屏点这个按钮只产生 pointerdown，不产生 click，

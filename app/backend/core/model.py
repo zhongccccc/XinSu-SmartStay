@@ -30,7 +30,7 @@ def log(msg):
 STEPS = ["idle", "ident", "face", "room", "phone", "pay", "issue", "done"]
 STEP_LABEL = {
     "idle": "待机", "ident": "身份核验", "face": "人脸采集", "room": "选择房间", "stay": "入住时间",
-    "phone": "手机号", "pay": "支付", "issue": "下发门锁", "done": "完成",
+    "phone": "手机号", "pay": "支付", "issue": "下发门锁", "done": "完成", "pending": "待处理",
 }
 
 MOCK_GUESTS = [
@@ -56,7 +56,8 @@ class Controller:
             self.notifier = None
             log("[notify] 初始化失败: %s" % e)
         # 端侧大模型 + 语音识别（懒加载，未配置时为 None）
-        self._chat_history = []
+        self._chat_history = []          # 一体机（kiosk）的 LLM 上下文
+        self._room_chat_history = []     # 客房屏的 LLM 上下文（分开，互不串）
         try:
             from ..devices.llm import LocalLLM
             c = CONF.get("llm") or {}
@@ -107,6 +108,15 @@ class Controller:
             "msg": "",
             "started_at": None,
             "updated": time.time(),
+            # 门锁授权结果 / 待处理原因
+            "lock_ok": None,
+            "lock_reason": "",
+            "pending_kind": "",
+            "pending_room": None,
+            # 人脸核验明细 / 灰区转人工复核状态
+            "face_info": None,
+            "face_review": False,
+            "face_review_wid": None,
         }
 
     # ---------- 基础 ----------
@@ -117,9 +127,9 @@ class Controller:
         s["workorders"] = self.db.workorders(8)
         # 房间列表附带"是否已订"，供界面置灰
         try:
-            busy = {o["room"] for o in self.db.inhouse_orders()}
+            busy = {o["room"] for o in self.db.active_orders()}
         except Exception:
-            busy = set()
+            busy = {o["room"] for o in self.db.inhouse_orders()}
         rooms = []
         for r in CONF["rooms"]:
             rr = dict(r)
@@ -148,7 +158,30 @@ class Controller:
         # 摄像头很吃 CPU（整核），只在人脸步骤取流，其余时间休眠
         self._camera_mode(step, prev)
         self._publish()
+        # 入住完成 → 房间联动「回房模式」（开灯 + 低风 + 轻音乐）
+        if step == "done" and prev != "done":
+            try:
+                self._linkage("welcome")
+            except Exception:
+                pass
         return self.snapshot()
+
+    def _linkage(self, key):
+        """入住/退房自动联动：异步执行房间场景（不阻塞主流程）。"""
+        rv = getattr(self, "room_voice", None)
+        if rv is None or not hasattr(rv, "apply_scene_auto"):
+            return
+        import threading as _th
+
+        def _w():
+            try:
+                rv.apply_scene_auto(key)
+                self.db.audit("room_linkage", {"key": key,
+                             "room": (self.state.get("room") or {}).get("no")})
+            except Exception as e:
+                self.db.audit("error", {"where": "room_linkage", "err": str(e)})
+
+        _th.Thread(target=_w, daemon=True, name="room-linkage").start()
 
     def _camera_mode(self, step, prev=None):
         cam = getattr(self.devices, "camera", None) if getattr(self, "devices", None) else None
@@ -219,9 +252,9 @@ class Controller:
         threading.Thread(target=_work, daemon=True, name="chat-stream").start()
         return {"ok": True, "id": mid, "stream": True}
 
-    def _say(self, text):
+    def _say(self, text, sink=None):
         if text:
-            self.audio.say(text)
+            self.audio.say(text, sink=sink)
 
     # ---------- 房间环境（智能家居板） ----------
     home = None
@@ -266,9 +299,38 @@ class Controller:
                 return self.snapshot()
             self.state.update({"guest": None, "idno": None, "face": None, "room": None,
                                "price": 0, "card_uid": None, "order_id": None,
-                               "lock_code": None, "started_at": time.time()})
+                               "lock_code": None, "started_at": time.time(),
+                               "lock_ok": None, "lock_reason": "",
+                               "pending_kind": "", "pending_room": None,
+                               "face_review": False, "face_info": None,
+                               "face_reason": ""})
+        self._purge_id_photo()
         self._say("欢迎入住芯宿智控智慧酒店，请将身份证放在读卡区")
         return self._goto("ident", "芯片面朝上，平放于感应区，保持 6 秒")
+
+    @staticmethod
+    def _mask_idno(idno):
+        """证件号脱敏：只留前 3 后 2。"""
+        t = str(idno or "")
+        if len(t) < 8:
+            return "***"
+        return t[:3] + "**********" + t[-2:]
+
+    def _purge_id_photo(self):
+        """证件照只用于本次核验：核验结束/取消/完成即删（不长期留存）。"""
+        p = getattr(self, "id_photo_path", None)
+        if not p:
+            return
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+                self.db.audit("privacy", {"action": "delete_id_photo"})
+        except Exception as e:
+            self.db.audit("error", {"where": "purge_id_photo", "err": str(e)})
+        try:
+            self.id_photo_path = None
+        except Exception:
+            pass
 
     def on_idcard(self, name, idno, extra=None):
         with self._lk:
@@ -276,32 +338,80 @@ class Controller:
                 return self.snapshot()
         if extra and extra.get("photo_path"):
             self.id_photo_path = extra["photo_path"]
-        self.db.audit("idcard", {"name": name, "idno": idno,
+        # 审计里证件号只存脱敏值
+        self.db.audit("idcard", {"name": name, "idno": self._mask_idno(idno),
                                  "has_photo": bool(extra and extra.get("photo_path"))})
         self._say("身份核验通过，请正对摄像头，为您采集人脸")
-        return self._goto("face", "核验通过：%s，请正对摄像头" % name, guest=name, idno=idno)
+        return self._goto("face", "核验通过：%s，请正对摄像头" % name, guest=name, idno=idno,
+                          face_review=False, face_info=None, face_reason="")
 
     def mock_idcard(self):
         name, idno = random.choice(MOCK_GUESTS)
         return self.on_idcard(name, idno, {"mock": True})
 
-    def on_face(self, photo_path=None, score=0.93, passed=True, reason=""):
+    def on_face(self, photo_path=None, score=0.93, passed=True, reason="", decision="",
+                ms=0, frames=0, valid=0):
+        """人脸核验结果落状态。
+
+        通过 → 进选房；灰区(review) → 转人工复核（停在 face 步骤，**不产生门锁授权**）；
+        其它未通过 → 提示重试。
+        """
         with self._lk:
             if self.state["step"] != "face":
                 return self.snapshot()
-        self.db.audit("face", {"photo": photo_path, "score": score,
-                               "passed": bool(passed), "reason": reason})
-        if not passed:
-            msg = reason or "未通过比对，请正对摄像头再试一次"
-            self._say("人脸比对未通过，请正对摄像头再试一次")
+        finfo = {"decision": decision or ("pass" if passed else "retry"),
+                 "score": round(float(score or 0.0), 4), "ms": int(ms or 0),
+                 "frames": int(frames or 0), "valid": int(valid or 0)}
+        self.db.audit("face", {"score": round(float(score or 0.0), 3),
+                               "passed": bool(passed), "decision": decision,
+                               "ms": int(ms or 0), "frames": int(frames or 0),
+                               "valid": int(valid or 0), "reason": str(reason)[:80]})
+        if passed:
+            self._purge_id_photo()      # 核验通过：证件照用完即删
+            self._say("人脸比对成功，请选择您喜欢的房间")
+            return self._goto("room", "比对成功，请选择房间", face=photo_path or "snapshot",
+                              face_score=score, face_review=False, face_reason="",
+                              face_info=finfo)
+        if decision == "review":
+            # 灰区 → 转人工复核：停在 face 步骤，复核通过前不会进入下一步（=不会产生门锁授权）
+            self.db.audit("face_review", {"score": round(float(score or 0.0), 3),
+                                          "reason": str(reason)[:80]})
+            wid = None
+            try:
+                wid = self.db.create_workorder(
+                    (self.state.get("room") or {}).get("no") or "-",
+                    "[人脸复核] 相似度 %.2f 未达通过阈值，需前台人工复核" % float(score or 0),
+                    "review")
+            except Exception:
+                pass
+            self._say("相似度不足，已转人工复核，请稍候")
             with self._lk:
-                self.state["msg"] = msg
-                self.state["face_score"] = score
-                self.state["face_reason"] = msg
+                self.state.update({
+                    "face_review": True, "face_review_wid": wid,
+                    "face_score": score,
+                    "face_reason": "灰区（相似度 %.2f）→ 已转人工复核，请稍候…" % float(score or 0),
+                    "face_info": dict(finfo, review=True),
+                })
+            self._publish()
             return self.snapshot()
-        self._say("人脸比对成功，请选择您喜欢的房间")
-        return self._goto("room", "比对成功，请选择房间", face=photo_path or "snapshot",
-                          face_score=score)
+        msg = reason or "未通过比对，请正对摄像头再试一次"
+        self._say("人脸比对未通过，请正对摄像头再试一次")
+        with self._lk:
+            self.state["msg"] = msg
+            self.state["face_score"] = score
+            self.state["face_reason"] = msg
+            self.state["face_info"] = finfo
+            self.state["face_review"] = False
+        self._publish()
+        return self.snapshot()
+
+    def face_review_reset(self):
+        """人工复核不通过：回到可重试状态。"""
+        with self._lk:
+            self.state["face_review"] = False
+            self.state["face_reason"] = "人工复核未通过，请重新识别"
+        self._publish()
+        return self.snapshot()
 
     def choose_room(self, room_no):
         with self._lk:
@@ -310,6 +420,13 @@ class Controller:
         room = next((r for r in CONF["rooms"] if r["no"] == str(room_no)), None)
         if not room:
             return self.snapshot()
+        try:
+            busy = {o["room"] for o in self.db.active_orders()}
+        except Exception:
+            busy = set()
+        if room["no"] in busy:
+            self._say("这个房间已被预订，请选择其他房间")
+            return self._goto("room", "房间 %s 已订出，请选择其他房间" % room["no"])
         self._say("已选择房间，请选择入住时间")
         nights = int(CONF.get("stay", {}).get("default_nights", 1))
         in_d, out_d = self._stay_dates(0, nights)
@@ -363,22 +480,15 @@ class Controller:
                           total=total)
 
     def set_phone(self, phone):
-        """录入联系方式（手机号或邮箱），用于接收开门码；校验通过后进入支付。"""
-        from ..devices.notify import normalize_phone, valid_phone, valid_email, is_email, mask_contact
+        """录入手机号，用于接收开门码；校验通过后进入支付。"""
+        from ..devices.notify import normalize_phone, valid_phone, mask_phone
         with self._lk:
             if self.state["step"] != "phone":
                 return self.snapshot()
-        raw = (phone or "").strip()
-        if is_email(raw):
-            if not valid_email(raw):
-                return self.snapshot()
-            contact = raw
-        else:
-            contact = normalize_phone(raw)
-            if not valid_phone(contact):
-                return self.snapshot()
-        self.db.audit("contact", {"contact": mask_contact(contact),
-                                  "channel": "email" if is_email(contact) else "sms"})
+        contact = normalize_phone(phone or "")
+        if not valid_phone(contact):
+            return self.snapshot()
+        self.db.audit("contact", {"contact": mask_phone(contact), "channel": "sms"})
         room = self.state["room"] or {}
         self._say("联系方式已登记，请扫描付款码支付")
         amount = int(self.state.get("total") or (room.get("price") or 0))
@@ -398,12 +508,17 @@ class Controller:
         return snap
 
     def on_card(self, uid):
-        """RFID 读卡器读到卡片：一律当作「刷房卡退房」。
+        """RFID 读卡器读到卡片。
 
-        入住流程已不再写卡（客人用开门码开门），所以运行期刷到的卡
-        只可能是住客回来退房。
+        退房已改为「凭手机号」，刷卡不再办理退房；这里只做提示与审计，
+        避免客人以为刷了卡就退房成功。
         """
-        return self._card_unlock(uid)
+        uid = (uid or "").strip().upper()
+        self.db.audit("card_ignored", {"uid": uid[:12]})
+        self.last_card = {"ok": False, "mode": "unsupported", "uid": uid,
+                          "room": None, "reason": "checkout-by-phone"}
+        self._say("退房请使用办理入住时登记的手机号")
+        return self.snapshot()
 
     def _card_unlock(self, uid):
         """大堂一体机刷房卡：
@@ -413,7 +528,7 @@ class Controller:
         """
         uid = (uid or "").strip().upper()
         order = None
-        for o in self.db.inhouse_orders():
+        for o in self.db.active_orders():
             if (o["card_uid"] or "").strip().upper() == uid:
                 order = o
                 break
@@ -431,15 +546,23 @@ class Controller:
             ok, detail = self.lock.revoke(room)
         except Exception as e:
             detail = str(e)
+        self.last_card = {"ok": ok, "mode": "checkout", "uid": uid,
+                          "room": room, "reason": str(detail)[:40]}
+        self.db.audit("lock_checkout", dict(self.last_card))
+        if not ok:
+            self.db.update_order(order["id"], status="revoke_pending",
+                                 payload={"revoke": "failed: %s" % str(detail)[:120]})
+            self._say("门锁撤销失败，已转前台处理，请稍候")
+            return self._goto("pending",
+                              "退房未完成：门锁凭证撤销失败，已转前台处理；该房间暂不可再次出售",
+                              pending_kind="revoke", pending_room=room, lock_ok=False,
+                              lock_reason=str(detail)[:120])
         try:
             self.db.checkout(order["id"])
         except Exception as e:
             self.db.audit("error", {"where": "checkout", "err": str(e)})
-
-        self.last_card = {"ok": ok, "mode": "checkout", "uid": uid,
-                          "room": room, "reason": str(detail)[:40]}
-        self.db.audit("lock_checkout", dict(self.last_card))
         self._say("退房成功，开门凭证已作废")
+        self._linkage("eco")
         return self.snapshot()
 
     def _auto_issue(self):
@@ -453,73 +576,82 @@ class Controller:
                 self.db.audit("error", {"where": "auto_issue", "err": str(e), "try": attempt})
             if self.state["step"] != "issue":
                 return
-            time.sleep(1.5)
-        # 三次都没成：不再卡死，带着已生成的开门码进入完成页并标注
-        with self._lk:
-            code = self.state.get("lock_code")
-            room = self.state.get("room")
-        if self.state["step"] == "issue" and code:
-            # 门锁没应答也要把订单和通知做完：客人手里得有码
+            time.sleep(1.2)
+        # 三次都没成：**不进入完成页、不显示已授权、不发开门码短信**。
+        # 订单保持 pending、房间保留（不可再售），转「待处理」由前台人工核验。
+        if self.state["step"] == "issue":
             with self._lk:
                 st = dict(self.state)
-            room_no = (st.get("room") or {}).get("no")
-            phone = st.get("phone")
-            sms = None
-            if phone and room_no:
-                sms = self._send_code_sms(phone, room_no, code)
-            oid = None
-            if room_no:
-                try:
-                    oid = self.db.create_order(
-                        st.get("guest"), st.get("idno"), room_no,
-                        st.get("price") or 0, st.get("card_uid"), code,
-                        {"lock": "no-response"}, phone=phone, sms_status=sms)
-                except Exception as e:
-                    self.db.audit("error", {"where": "order_fallback", "err": str(e)})
-            self._goto("done", "门锁未响应，凭证已生成（可人工门锁核验）",
-                       lock_code=code, order_id=oid, sms_status=sms)
-            self._arm_idle()
-            self._say("门锁未响应，开门码已生成，请到前台处理")
+            self._goto("pending", "门锁未响应，尚未授权：请到前台处理",
+                       lock_ok=False, lock_reason=st.get("lock_reason") or "门锁无应答",
+                       pending_kind="lock", pending_room=(st.get("room") or {}).get("no"))
+            self._say("门锁未响应，尚未授权，请到前台处理")
 
     def issue(self):
-        """生成临时开门码并下发给门锁（可重复调用，已完成的会忽略）。"""
+        """生成临时开门码并下发给门锁。
+
+        幂等：同一单重试复用同一开门码、同一订单号（不会一笔入住建多条订单）。
+        订单先建为 pending，门锁确认成功才变 inhouse / 发短信 / 进入完成页。
+        """
         with self._lk:
             # 只允许在 issue 步骤执行；用户中途「返回」后，后台线程不会误发
             if self.state["step"] != "issue":
                 return self.snapshot()
             st = dict(self.state)
-        # 门锁板键盘的 "2" 键存在帧对齐缺陷（读数与 0 撞位），
-        # 为确保演示可用，开门码只使用 0,1,3-9，不含 2
-        _d = "013456789"
-        code = "".join(random.choice(_d) for _ in range(6))
-        self._last_room = st["room"]["no"]   # 退房时用来作废凭证
-        ok, detail = self.lock.issue(st["room"]["no"], st["guest"], code, st["card_uid"], 24 * 60)
+        room_no = st["room"]["no"]
+        # 门锁板键盘的 "2" 键存在帧对齐缺陷（读数与 0 撞位），开门码只使用 0,1,3-9
+        code = (st.get("lock_code") or "").strip()
+        if not code:
+            code = "".join(random.choice("013456789") for _ in range(6))
+            with self._lk:
+                self.state["lock_code"] = code
+        # 一次入住只有一笔订单：首次创建（pending）；重试只 update 同一条
+        oid = st.get("order_id")
+        if not oid:
+            try:
+                oid = self.db.create_order(
+                    st.get("guest"), self._mask_idno(st.get("idno")), room_no,
+                    st.get("price") or 0,
+                    st.get("card_uid"), code, {"lock": "pending"},
+                    phone=st.get("phone"), sms_status=None, status="pending")
+                with self._lk:
+                    self.state["order_id"] = oid
+            except Exception as e:
+                self.db.audit("error", {"where": "order_create", "err": str(e)})
+                oid = getattr(self, "_issue_order_id", None) or st.get("order_id")
+        self._last_room = room_no   # 退房时用来作废凭证
+        ok, detail = self.lock.issue(room_no, st["guest"], code, st["card_uid"], 24 * 60)
         phone = st.get("phone")
-        sms_status = None
-        if ok and phone:
-            sms_status = self._send_code_sms(phone, st["room"]["no"], code)
-        oid = self.db.create_order(st["guest"], st["idno"], st["room"]["no"], st["price"],
-                                   st["card_uid"], code, {"lock": detail},
-                                   phone=phone, sms_status=sms_status)
         if ok:
+            sms_status = None
+            if phone:
+                sms_status = self._send_code_sms(phone, room_no, code)
+            if oid:
+                self.db.update_order(oid, status="inhouse", lock_code=code,
+                                     sms_status=sms_status,
+                                     payload={"lock": str(detail)[:160]})
             self._say("开门码已生成，祝您入住愉快")
-            self._goto("done", "开锁凭证已下发，祝您入住愉快", lock_code=code, order_id=oid,
-                       sms_status=sms_status)
+            self._goto("done", "开锁凭证已下发，祝您入住愉快", lock_code=code,
+                       order_id=oid, sms_status=sms_status, lock_ok=True,
+                       lock_reason=str(detail)[:120])
             self._arm_idle()
-            pass
         else:
-            self._goto("issue", "门锁下发失败：%s" % detail, lock_code=code)
+            if oid:
+                self.db.update_order(oid, status="pending",
+                                     payload={"lock": ("失败: %s" % detail)[:160]})
+            self._goto("issue", "门锁下发失败：%s" % detail, lock_code=code,
+                       order_id=oid, lock_ok=False, lock_reason=str(detail)[:120])
         return self.snapshot()
 
     def _send_code_sms(self, phone, room, code):
-        """把开门码发给客人（邮箱走邮件，手机号走短信）；返回 'sent' / 'failed:原因'。"""
-        from ..devices.notify import mask_contact
+        """把开门码通过短信发给客人；返回 'sent' / 'failed:原因'。"""
+        from ..devices.notify import mask_phone
         try:
             if self.notifier is None:
                 return "failed:通知通道未配置"
             ok, detail, channel = self.notifier.send_code(
                 phone, room, code, guest=(self.state.get("guest") or ""))
-            self.db.audit("notify", {"contact": mask_contact(phone), "channel": channel,
+            self.db.audit("notify", {"contact": mask_phone(phone), "channel": channel,
                                      "room": room, "ok": ok, "detail": str(detail)[:80]})
             if ok:
                 return "sent"
@@ -540,17 +672,60 @@ class Controller:
                 self.db.audit("lock_revoke", {"room": room, "ok": ok, "detail": str(detail)[:60]})
             except Exception as e:
                 self.db.audit("error", {"where": "revoke", "err": str(e)})
+        self._purge_id_photo()
         self._say("已取消，欢迎再次使用")
         return self._goto("idle", "欢迎光临，请触摸屏幕开始入住",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
                           order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
+
+    def find_orders_by_phone(self, phone):
+        """按手机号找在住订单（允许末 4 位匹配）。返回订单列表。"""
+        from ..devices.notify import normalize_phone
+        p = normalize_phone(phone or "")
+        if len(p) < 4:
+            return []
+        exact, tail = [], []
+        for o in self.db.active_orders():
+            op = normalize_phone(o.get("phone") or "")
+            if not op:
+                continue
+            if op == p:
+                exact.append(o)
+            elif len(p) >= 4 and op.endswith(p[-4:]):
+                tail.append(o)
+        return exact or tail
+
+    def checkout_by_phone(self, phone):
+        """凭手机号退房：房号来自订单，客人不需要记房号。"""
+        from ..devices.notify import normalize_phone
+        p = normalize_phone(phone or "")
+        if len(p) != 11:
+            self._say("手机号格式不对，请输入 11 位手机号")
+            return {"ok": False, "reason": "bad-phone",
+                    "msg": "请输入办理入住时的 11 位手机号"}
+        orders = self.find_orders_by_phone(p)
+        if not orders:
+            self.db.audit("checkout_phone_denied", {"phone": p[:3] + "****" + p[-4:]})
+            self._say("没有找到这个手机号的入住记录")
+            return {"ok": False, "reason": "no-order",
+                    "msg": "没有找到该手机号的入住记录，请联系前台"}
+        order = orders[0]
+        room = order["room"]
+        snap = self.checkout(room)
+        snap["checked_out_room"] = room
+        self.db.audit("checkout_by_phone", {"room": room,
+                                            "phone": p[:3] + "****" + p[-4:]})
+        if snap.get("step") == "pending":
+            return {"ok": False, "reason": "revoke-failed", "room": room,
+                    "msg": "门锁撤销失败，已转前台处理，请稍候", "state": snap}
+        return {"ok": True, "room": room, "msg": "退房成功", "state": snap}
 
     def find_order_by_code(self, pin):
         """按开门码找到对应的在住订单。"""
         pin = str(pin or "").strip()
         if not pin:
             return None
-        for o in self.db.inhouse_orders():
+        for o in self.db.active_orders():
             code = (o["lock_code"] or "").strip()
             if code and code == pin:
                 return o
@@ -558,7 +733,7 @@ class Controller:
 
     def checkout_guide(self):
         """客人点「我要退房」时调用：播报怎么退房，不改流程状态。"""
-        self._say("请将房卡放在读卡区办理退房，没有房卡可以输入开门码")
+        self._say("请输入办理入住时登记的手机号办理退房")
         return self.snapshot()
 
     def checkout_by_code(self, pin):
@@ -571,12 +746,17 @@ class Controller:
                     "msg": "开门码不正确，请核对后重试，或联系前台"}
         snap = self.checkout(order["room"])
         snap["checked_out_room"] = order["room"]
+        if snap.get("step") == "pending":
+            return {"ok": False, "reason": "revoke-failed", "room": order["room"],
+                    "msg": "门锁撤销失败，已转前台处理，请稍候", "state": snap}
         return {"ok": True, "room": order["room"], "msg": "退房成功", "state": snap}
 
     def checkout(self, room=None):
         """退房：作废门锁板上的凭证，关单，再回待机。
 
         room 为空时退回"本单房间"→"最近下发房间"。
+        门锁撤销失败时：**不算退房成功**，订单转 revoke_pending、房间保持占用（不可再售），
+        进入「待处理」等前台处理（可再次调用退房重试）。
         """
         room = room or (self.state.get("room") or {}).get("no") \
             or getattr(self, "_last_room", None)
@@ -585,22 +765,42 @@ class Controller:
         if room and hasattr(self.lock, "revoke"):
             try:
                 ok, detail = self.lock.revoke(room)
-                self.db.audit("lock_checkout", {"room": room, "ok": ok,
-                                                "detail": str(detail)[:60]})
             except Exception as e:
-                self.db.audit("error", {"where": "checkout", "err": str(e)})
-        # 关掉该房间的在住订单
+                detail = str(e)
+            self.db.audit("lock_checkout", {"room": room, "ok": ok,
+                                            "detail": str(detail)[:60]})
+        if not ok:
+            # 撤销失败：订单不关、房间不释放
+            try:
+                for o in self.db.active_orders():
+                    if o["room"] == room and o.get("status") in ("inhouse", "revoke_pending"):
+                        self.db.update_order(o["id"], status="revoke_pending",
+                                             payload={"revoke": "failed: %s" % str(detail)[:120]})
+                        break
+            except Exception as e:
+                self.db.audit("error", {"where": "checkout_mark", "err": str(e)})
+            self._say("门锁撤销失败，已转前台处理，请稍候")
+            return self._goto("pending",
+                              "退房未完成：门锁凭证撤销失败，已转前台处理；该房间暂不可再次出售",
+                              pending_kind="revoke", pending_room=room, lock_ok=False,
+                              lock_reason=str(detail)[:120], guest=None, idno=None,
+                              room=None, price=0, card_uid=None, order_id=None,
+                              lock_code=None, face=None, phone=None, sms_status=None)
+        # 门锁确认撤销成功，才关单
         try:
-            for o in self.db.inhouse_orders():
-                if o["room"] == room:
+            for o in self.db.active_orders():
+                if o["room"] == room and o.get("status") in ("inhouse", "revoke_pending"):
                     self.db.checkout(o["id"])
                     break
         except Exception as e:
             self.db.audit("error", {"where": "order_checkout", "err": str(e)})
+        self._purge_id_photo()
         self._say("退房成功，开门凭证已作废")
+        self._linkage("eco")
         return self._goto("idle", "退房完成，凭证已作废｜欢迎再次光临",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
-                          order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
+                          order_id=None, lock_code=None, face=None, phone=None,
+                          sms_status=None, lock_ok=None, pending_kind="", pending_room=None)
 
     def reset(self):
         """仅回待机，保留门锁凭证（"完成并返回"用）。"""
@@ -612,16 +812,19 @@ class Controller:
             self._say("办理完成，请取走身份证，到房间输入开门码即可开锁")
         else:
             self._say("办理完成，请取走身份证，到房间输入开门码即可开锁")
+        self._purge_id_photo()
         return self._goto("idle", "办理完成｜请到房间用开门码或指纹开锁",
                           guest=None, idno=None, room=None, price=0, card_uid=None,
-                          order_id=None, lock_code=None, face=None, phone=None, sms_status=None)
+                          order_id=None, lock_code=None, face=None, phone=None,
+                          sms_status=None, face_review=False, face_info=None)
 
     # ---------- 返回（界面上的 ‹ 按钮）----------
     BACK_MAP = {
         "ident": "idle",
         "face": "ident",
         "room": "face",
-        "phone": "room",
+        "stay": "room",
+        "phone": "stay",
         "pay": "phone",
         "issue": "pay",
         "done": "idle",
@@ -643,18 +846,20 @@ class Controller:
         elif target == "ident":
             kw, msg = empty, "芯片面朝上，平放于感应区，保持 6 秒"
         elif target == "face":
-            kw = dict(room=None, price=0, card_uid=None, lock_code=None, order_id=None)
+            kw = dict(room=None, price=0, card_uid=None, lock_code=None,
+                      order_id=None, stay=None, total=0)
             msg = "请正对摄像头"
         elif target == "room":
-            kw = dict(room=None, price=0, card_uid=None, stay=None, total=0)
-        elif target == "stay":
-            kw = dict(card_uid=None)
-            msg = "请选择入住日期和住几晚"
+            kw = dict(room=None, price=0, card_uid=None, lock_code=None,
+                      order_id=None, stay=None, total=0)
             msg = "请选择房间"
+        elif target == "stay":
+            kw = dict(card_uid=None, stay=None, total=0)
+            msg = "请选择入住日期和住几晚"
         elif target == "pay":
             kw = dict(card_uid=None)
             msg = "请扫描付款码支付"
-        else:  # card
+        else:
             kw = dict(card_uid=None)
             msg = "请将房卡放在读卡区"
 
@@ -664,11 +869,12 @@ class Controller:
         return self._goto(target, msg, **kw)
 
     # ---------- 语音 / 服务 ----------
-    def voice(self, text, room=None):
+    def voice(self, text, room=None, sink=None, source="kiosk"):
         text = (text or "").strip()
         if not text:
             return {"reply": "", "action": None}
         room = room or (self.state.get("room") or {}).get("no") or "8801"
+        _hist = self._room_chat_history if source == "room" else self._chat_history
         kind, action = self._route(text)
         if kind in ("灯光", "空调", "窗帘"):
             reply = "好的，已为您%s" % action
@@ -677,48 +883,56 @@ class Controller:
             wid = self.db.create_workorder(room, action, "service")
             reply = "已为您呼叫服务：%s，工单号 %d，预计 8 分钟送达" % (action, wid)
         elif kind == "查询":
-            # 查询类问题交给端侧大模型自然回答（固定话术只作兜底）
-            reply = None
-            ck = self._cache_key(text)
-            try:
-                reply = self.db.cache_get(ck)          # 命中缓存：秒回
-            except Exception:
-                reply = None
+            # 酒店常见问题：先用本地固定答案（快、准）；答不上来再问大模型
+            reply = self._query(text)
             if reply:
-                log("[llm] 命中缓存: %s" % text)
-            elif self.llm is not None:
-                ok, ans = self._ask_llm_bounded(text, 45.0)
-                if ok and ans:
-                    reply = ans
-                    self._chat_history.append({"user": text, "assistant": ans})
-                    self._chat_history[:] = self._chat_history[-4:]
-            if not reply:
-                reply = self._query(action)
+                log("[faq] 命中: %s" % text)
+            else:
+                ck = self._cache_key(text)
+                try:
+                    reply = self.db.cache_get(ck)
+                except Exception:
+                    reply = None
+                if reply:
+                    log("[llm] 命中缓存: %s" % text)
+                elif self.llm is not None:
+                    ok, ans = self._ask_llm_bounded(text, 45.0, hist=_hist)
+                    if ok and ans:
+                        reply = ans
+                        _hist.append({"user": text, "assistant": ans})
+                        _hist[:] = _hist[-4:]
+                if not reply:
+                    reply = "这个问题我暂时答不上来，您可以到前台问一下"
         else:
-            # 规则没命中 —— 交给端侧大模型自由回答
+            # 规则没命中 —— 先看寒暄，再交给端侧大模型自由回答
             reply, action, kind = None, "chat", "chat"
-            ck2 = self._cache_key(text)
-            try:
-                reply = self.db.cache_get(ck2)
-            except Exception:
-                reply = None
-            if reply:
-                log("[llm] 命中缓存: %s" % text)
-            elif self.llm is not None:
-                ok, ans = self._ask_llm_bounded(text, 45.0)
-                if ok and ans:
-                    reply = ans
-                    self._chat_history.append({"user": text, "assistant": ans})
-                    self._chat_history[:] = self._chat_history[-4:]
+            _small = self._small_talk(text)
+            if _small:
+                reply = _small
+                log("[faq] 寒暄: %s" % text)
+            if not reply:
+                ck2 = self._cache_key(text)
+                try:
+                    reply = self.db.cache_get(ck2)
+                except Exception:
+                    reply = None
+                if reply:
+                    log("[llm] 命中缓存: %s" % text)
+                elif self.llm is not None:
+                    ok, ans = self._ask_llm_bounded(text, 45.0, hist=_hist)
+                    if ok and ans:
+                        reply = ans
+                        _hist.append({"user": text, "assistant": ans})
+                        _hist[:] = _hist[-4:]
             if not reply:
                 reply = "这个我暂时答不上来，您可以直接问我：早餐在哪、几点退房、健身房在哪、或者让我开灯、送水"
                 action = "unknown"
-        self._say(reply)
+        self._say(reply, sink=sink)
         self.db.audit("voice", {"text": text, "reply": reply})
         # 带唯一 id：HTTP 返回和 SSE 推送是同一条消息，前端按 id 去重，
         # 否则同一次对话会被渲染两遍（用户气泡和回复气泡各两份）
         mid = "%d-%d" % (int(time.time() * 1000), random.randint(100, 999))
-        BUS.publish("voice", {"id": mid, "text": text, "reply": reply, "room": room})
+        BUS.publish("voice", {"id": mid, "text": text, "reply": reply, "room": room, "source": source})
         return {"id": mid, "reply": reply, "action": action, "kind": kind, "room": room}
 
     def listen(self, seconds=4.0):
@@ -736,15 +950,16 @@ class Controller:
 
 
 
-    def _ask_llm_bounded(self, text, timeout=10.0):
+    def _ask_llm_bounded(self, text, timeout=10.0, hist=None):
         """调大模型，最多等 timeout 秒；超时返回 (False, None)。
         后台线程会继续跑完并把答案写进缓存，下次问就秒回。"""
         import threading as _th
         box = {}
+        _h = hist if hist is not None else self._chat_history
 
         def _work():
             try:
-                ok, ans = self.llm.ask(text, history=self._chat_history)
+                ok, ans = self.llm.ask(text, history=_h)
                 box['r'] = (ok, ans)
                 if ok and ans:
                     try:
@@ -798,12 +1013,38 @@ class Controller:
         return text
 
     def _query(self, text):
-        if "退房" in text:
+        """酒店常见问题：本地固定答案（快、准，不经过大模型）。"""
+        t = str(text or "")
+        tl = t.lower()
+        if "退房" in t:
             return "本店退房时间为次日 12:00，支持一键退房，无需到前台"
-        if "早餐" in text:
+        if "早餐" in t:
             return "早餐时间为 07:00-10:00，位于 3 层全日制餐厅"
-        if "wifi" in text.lower():
+        if "wifi" in tl or "无线" in t or "网络密码" in t:
             return "无线网络名称 XINSU-GUEST，密码 88888888"
-        if "停车" in text:
+        if "停车" in t:
             return "住店客人可免费停车，凭房卡至 B1 前台登记"
-        return "已为您查询"
+        if "发票" in t:
+            return "退房时可向前台索取发票"
+        if "健身房" in t:
+            return "健身房的具体位置和开放时间，麻烦您向前台确认一下"
+        return ""
+
+    @staticmethod
+    def _small_talk(text):
+        """寒暄类：直接回，不占大模型。"""
+        t = str(text or "").strip()
+        if any(k in t for k in ("谢谢", "感谢")):
+            return "不客气，祝您入住愉快"
+        if "你是谁" in t or "你叫什么" in t or "你的名字" in t:
+            return "我是您的客房语音助手，住店期间有需要都可以叫我"
+        head = t[:6]
+        if any(k in head for k in ("你好", "您好", "在吗", "早上好", "晚上好")):
+            return "您好，我是您的客房语音助手，可以帮您开关灯、调风扇、放音乐、送物品，也能回答酒店问题"
+        if any(k in t for k in ("热水", "供水", "洗澡水")):
+            return "热水 24 小时供应；需要矿泉水可以跟我说「送两瓶水」"
+        if "几点" in t and "退房" not in t and "早餐" not in t:
+            return "现在是 " + time.strftime("%H:%M")
+        if any(k in t for k in ("星期几", "周几", "几号", "今天日期", "今天几")):
+            return "今天是 " + time.strftime("%Y-%m-%d") + " 星期" + "一二三四五六日"[time.localtime().tm_wday]
+        return ""

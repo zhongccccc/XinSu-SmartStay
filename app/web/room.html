@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800, initial-scale=1">
+<title>客房智能屏 · 小芯</title>
+<link rel="stylesheet" href="/static/room.css">
+</head>
+<body>
+<div class="stage" id="stage">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">芯</div>
+      <div class="brand-txt">
+        <b>客房智能屏</b>
+        <span id="roomLabel">8801 房 · 小芯语音助手</span>
+      </div>
+    </div>
+    <div class="conn" id="connPill"><i></i><span id="connText">连接中…</span></div>
+    <div class="grow"></div>
+    <div class="clock" id="clock">--:--</div>
+    <button class="listen" id="btnListen"><i></i><span id="listenText">小芯监听中</span></button>
+  </header>
+
+  <main class="body">
+    <!-- 左：环境 + 设备 + 服务 -->
+    <section class="left">
+
+      <div class="envgrid">
+        <div class="env">
+          <span class="ek">温度</span>
+          <span class="ev"><b id="vTemp">--</b><i>℃</i></span>
+        </div>
+        <div class="env">
+          <span class="ek">湿度</span>
+          <span class="ev"><b id="vHum">--</b><i>%</i></span>
+        </div>
+        <div class="env">
+          <span class="ek">光照</span>
+          <span class="ev"><b id="vLux">--</b><i>lx</i></span>
+        </div>
+        <div class="env">
+          <span class="ek">燃气</span>
+          <span class="ev"><b id="vGas">--</b><i id="vGasUnit">正常</i></span>
+        </div>
+      </div>
+
+      <div class="subline">
+        <span>人体感应：<b id="vPir">--</b></span>
+        <span class="dot">·</span>
+        <span id="vUpdated">等待上报</span>
+        <span class="grow"></span>
+        <span class="alarm" id="vAlarm">燃气正常</span>
+      </div>
+
+      <div class="panel">
+        <div class="row">
+          <span class="rn">灯光</span>
+          <div class="btns">
+            <button class="b" data-act="light-on">开灯</button>
+            <button class="b" data-act="light-off">关灯</button>
+          </div>
+          <span class="rs" id="stLight">—</span>
+        </div>
+        <div class="row">
+          <span class="rn">风扇</span>
+          <div class="btns">
+            <button class="b" data-act="fan-0">关</button>
+            <button class="b" data-act="fan-30">低</button>
+            <button class="b" data-act="fan-60">中</button>
+            <button class="b" data-act="fan-90">高</button>
+          </div>
+          <span class="rs" id="stFan">—</span>
+        </div>
+        <div class="row">
+          <span class="rn">音乐</span>
+          <div class="btns">
+            <button class="b" data-act="music-play">播放</button>
+            <button class="b" data-act="music-next">下一首</button>
+            <button class="b" data-act="music-pause">暂停</button>
+            <button class="b" data-act="music-stop">关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 场景模式：一键联动 灯 + 风扇 + 音乐 -->
+      <div class="panel svc scene">
+        <span class="rn">场景</span>
+        <div class="btns">
+          <button class="b sc" data-act="scene-welcome">回房</button>
+          <button class="b sc" data-act="scene-read">阅读</button>
+          <button class="b sc" data-act="scene-movie">观影</button>
+          <button class="b sc" data-act="scene-sleep">睡眠</button>
+          <button class="b sc" data-act="scene-night">起夜</button>
+          <button class="b sc" data-act="scene-eco">节能</button>
+        </div>
+      </div>
+
+      <div class="info">
+        <span>房号 <b id="iRoom">8801</b></span>
+        <span>退房时间 <b>12:00</b></span>
+        <span>WiFi <b id="iWifi">—</b></span>
+        <span>客房语音 <b>小芯</b></span>
+      </div>
+
+      <div class="panel svc">
+        <span class="rn">客房服务</span>
+        <div class="btns">
+          <button class="b" data-act="svc-water">送两瓶水</button>
+          <button class="b" data-act="svc-slippers">送拖鞋</button>
+          <button class="b" data-act="svc-clean">打扫房间</button>
+          <button class="b" data-act="svc-repair">报修</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：小芯对话 -->
+    <section class="right">
+      <div class="chat-head">
+        <b>小芯 · 客房助手</b>
+        <span id="chatHint">说「小芯小芯」唤醒，或点下面说话</span>
+      </div>
+      <div class="chat" id="chat"></div>
+      <button class="talk" id="btnTalk"><span class="t-ico">🎙</span><span id="talkTxt">按住说话</span></button>
+      <div class="chips">
+        <button class="chip" data-act="q-temp">现在多少度</button>
+        <button class="chip" data-act="q-env">房间环境</button>
+        <button class="chip" data-act="q-light-on">开灯</button>
+        <button class="chip" data-act="q-light-off">关灯</button>
+        <button class="chip" data-act="q-fan-on">开风扇</button>
+        <button class="chip" data-act="q-fan-off">关风扇</button>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+</div>
+<script src="/static/room.js"></script>
+</body>
+</html>

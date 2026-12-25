@@ -49,16 +49,52 @@ class DB:
             c.commit()
 
     # ---------- 订单 ----------
+    # 订单状态机：pending(已生成码、门锁待确认) → inhouse(门锁已授权)
+    #              → checkedout(正常退房) / revoke_pending(退房时门锁撤销失败，待前台处理)
+    ACTIVE_STATUSES = ("inhouse", "pending", "revoke_pending")
+
     def create_order(self, guest, idno, room, price, card_uid, lock_code, payload=None,
-                     phone=None, sms_status=None):
+                     phone=None, sms_status=None, status="inhouse"):
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO orders(guest,idno,room,price,card_uid,lock_code,checkin_at,status,"
                 "payload,phone,sms_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (guest, idno, room, price, card_uid, lock_code, time.time(), "inhouse",
+                (guest, idno, room, price, card_uid, lock_code, time.time(), status,
                  json.dumps(payload or {}, ensure_ascii=False), phone, sms_status))
             self._conn.commit()
             return cur.lastrowid
+
+    def get_order(self, order_id):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_order(self, order_id, **kw):
+        """更新订单字段（白名单）；payload 自动 json 化。"""
+        allow = ("guest", "idno", "room", "price", "card_uid", "lock_code", "checkin_at",
+                 "checkout_at", "status", "payload", "phone", "sms_status")
+        sets, vals = [], []
+        for k, v in kw.items():
+            if k not in allow:
+                continue
+            if k == "payload" and not isinstance(v, str):
+                v = json.dumps(v or {}, ensure_ascii=False)
+            sets.append(k + "=?")
+            vals.append(v)
+        if not sets:
+            return
+        vals.append(order_id)
+        with self._lock:
+            self._conn.execute("UPDATE orders SET " + ", ".join(sets) + " WHERE id=?", vals)
+            self._conn.commit()
+
+    def active_orders(self):
+        """还占着房间的订单：在住 + 门锁待处理 + 撤销待处理。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM orders WHERE status IN ('inhouse','pending','revoke_pending') "
+                "ORDER BY id DESC LIMIT 50").fetchall()
+        return [dict(r) for r in rows]
 
     def checkout(self, order_id):
         with self._lock:

@@ -1,0 +1,136 @@
+/* 芯宿·智控 —— 客房智能屏（800×480，DSI 原屏） */
+:root{
+  --bg:#0b1020; --bg2:#121a33; --card:#182344; --line:#27335c;
+  --fg:#eaf0ff; --dim:#8fa0c8; --acc:#3fa9f5; --acc2:#22d3a6;
+  --warn:#ffb020; --bad:#ff5a6a;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#05070f;overflow:hidden;
+  font-family:"Noto Sans CJK SC","Source Han Sans SC","Microsoft YaHei",sans-serif;color:var(--fg)}
+body{display:flex;align-items:center;justify-content:center}
+.stage{
+  width:800px;height:480px;position:absolute;left:50%;top:50%;
+  transform-origin:center center;transform:translate(-50%,-50%);
+  background:radial-gradient(880px 520px at 18% 0%,#16224a 0%,var(--bg) 55%,#05070f 100%);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+
+/* ---------- 顶栏 ---------- */
+.topbar{height:44px;flex:0 0 44px;display:flex;align-items:center;gap:10px;
+  padding:0 12px;border-bottom:1px solid rgba(120,150,220,.16);background:rgba(9,14,30,.6)}
+.brand{display:flex;align-items:center;gap:8px}
+.logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
+  font-weight:800;font-size:12px;color:#04121f;
+  background:linear-gradient(135deg,var(--acc2),var(--acc))}
+.brand-txt{display:flex;flex-direction:column;line-height:1.15}
+.brand-txt b{font-size:13px;letter-spacing:.5px}
+.brand-txt span{font-size:10px;color:var(--dim)}
+.conn{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--dim);
+  background:rgba(255,255,255,.04);border:1px solid rgba(120,150,220,.2);
+  padding:3px 8px;border-radius:99px}
+.conn i{width:7px;height:7px;border-radius:50%;background:#5a6a8a;display:inline-block}
+.conn.ok i{background:var(--acc2);box-shadow:0 0 6px var(--acc2)}
+.conn.bad i{background:var(--bad)}
+.grow{flex:1}
+.clock{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+.listen{display:flex;align-items:center;gap:5px;font-size:10.5px;padding:5px 10px;
+  border-radius:99px;border:1px solid rgba(34,211,166,.45);background:rgba(34,211,166,.12);
+  color:var(--acc2);cursor:pointer;font-family:inherit}
+.listen i{width:7px;height:7px;border-radius:50%;background:var(--acc2);display:inline-block;
+  animation:blink 1.6s infinite}
+.listen.off{border-color:rgba(150,170,220,.3);background:rgba(255,255,255,.04);color:var(--dim)}
+.listen.off i{background:#5a6a8a;animation:none}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+
+/* ---------- 主体 ---------- */
+.body{flex:1;display:flex;gap:8px;padding:8px 10px 10px;min-height:0}
+.left{width:452px;flex:0 0 452px;display:flex;flex-direction:column;gap:6px;min-height:0;justify-content:space-between}
+.right{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+
+/* 环境卡片 */
+.envgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex:0 0 76px}
+.env{background:var(--card);border:1px solid var(--line);border-radius:11px;
+  padding:6px 9px;display:flex;flex-direction:column;justify-content:space-between}
+.ek{font-size:10px;color:var(--dim);letter-spacing:.5px}
+.ev{display:flex;align-items:baseline;gap:2px}
+.ev b{font-size:21px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.ev i{font-style:normal;font-size:10px;color:var(--dim)}
+.env.warn{border-color:rgba(255,176,32,.6);background:rgba(255,176,32,.08)}
+
+.subline{flex:0 0 14px;display:flex;align-items:center;gap:6px;font-size:10px;color:var(--dim);
+  padding:0 2px;white-space:nowrap}
+.subline b{color:var(--fg);font-weight:700}
+.subline .dot{opacity:.5}
+.alarm{font-size:10px;color:var(--dim)}
+.alarm.warn{color:var(--warn)}
+.alarm.bad{color:var(--bad)}
+
+/* 设备面板 */
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px 10px}
+.row{display:flex;align-items:center;gap:6px;height:50px}
+.rn{width:48px;flex:0 0 48px;font-size:11.5px;color:var(--dim);letter-spacing:.5px}
+.btns{display:flex;gap:5px;flex:1;min-width:0;align-items:center;flex-wrap:nowrap}
+.b{background:rgba(63,169,245,.12);border:1px solid rgba(63,169,245,.32);color:#cfe6ff;
+  font-size:11.5px;padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap;
+  font-family:inherit;transition:background .15s,color .15s}
+.b:active{transform:scale(.95)}
+.b.on{background:linear-gradient(135deg,var(--acc2),var(--acc));color:#04202f;font-weight:800;
+  border-color:transparent}
+.rs{width:44px;flex:0 0 44px;text-align:right;font-size:10px;color:var(--dim)}
+
+.svc{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:7px 10px}
+.info{display:flex;gap:14px;font-size:10.5px;color:var(--dim);padding:0 4px;white-space:nowrap}
+.info b{color:var(--fg);font-weight:700}
+.svc .rn{flex:0 0 48px;width:48px}
+.svc .btns{flex-wrap:nowrap}
+.svc .b{padding:6px 9px;background:rgba(34,211,166,.1);border-color:rgba(34,211,166,.35);color:#bff3e5}
+
+/* 场景模式（回房/阅读/观影/睡眠/起夜/节能） */
+.scene{background:linear-gradient(180deg,rgba(63,169,245,.10),rgba(24,35,68,.92))}
+.scene .b{padding:6px 8px;font-size:11px;background:rgba(63,169,245,.12);
+  border-color:rgba(63,169,245,.35);color:#cfe6ff}
+.scene .b.on{background:linear-gradient(135deg,var(--acc2),var(--acc));color:#04202f;
+  font-weight:800;border-color:transparent;box-shadow:0 0 10px rgba(34,211,166,.35)}
+
+/* ---------- 右侧：小芯 ---------- */
+.chat-head{flex:0 0 18px;display:flex;align-items:baseline;justify-content:space-between;
+  font-size:10.5px;color:var(--dim);padding:0 2px}
+.chat-head b{font-size:12.5px;color:var(--fg);letter-spacing:.5px}
+.chat{flex:1;min-height:0;margin-top:4px;padding:7px;overflow-y:auto;overscroll-behavior:contain;
+  background:rgba(9,14,30,.55);border:1px solid rgba(120,150,220,.18);border-radius:12px;
+  display:flex;flex-direction:column;gap:5px;scrollbar-width:thin}
+.chat::-webkit-scrollbar{width:4px}
+.chat::-webkit-scrollbar-thumb{background:rgba(120,150,220,.35);border-radius:4px}
+.empty{color:#b9c6e4;font-size:11px;line-height:1.7;padding:4px 2px;white-space:pre-line}
+.msg{max-width:90%;padding:5px 9px;border-radius:10px;font-size:11.5px;line-height:1.45;
+  white-space:pre-wrap;word-break:break-word;animation:fade .18s ease}
+@keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+.msg.me{align-self:flex-end;background:linear-gradient(135deg,rgba(63,169,245,.35),rgba(34,211,166,.25));
+  border:1px solid rgba(63,169,245,.35)}
+.msg.bot{align-self:flex-start;background:var(--card);border:1px solid var(--line)}
+.msg.sys{align-self:center;background:transparent;border:0;color:var(--dim);font-size:10px;padding:1px}
+
+.talk{flex:0 0 46px;height:46px;margin-top:7px;border-radius:12px;border:0;cursor:pointer;
+  font-size:15px;font-weight:800;color:#04202f;font-family:inherit;
+  background:linear-gradient(135deg,var(--acc2),var(--acc));
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  box-shadow:0 8px 22px rgba(34,211,166,.25)}
+.talk .t-ico{font-size:16px}
+.talk:active{transform:scale(.985)}
+.talk.rec{background:linear-gradient(135deg,#ff7a86,#ff5a6a);color:#fff;
+  box-shadow:0 8px 22px rgba(255,90,106,.35)}
+.talk.busy{opacity:.75}
+
+.chips{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:7px;flex:0 0 auto}
+.chip{font-size:11px;padding:6px 2px;border-radius:9px;background:rgba(255,255,255,.06);
+  border:1px solid rgba(150,170,220,.28);color:#cfe0ff;cursor:pointer;white-space:nowrap;
+  font-family:inherit}
+.chip:active{transform:scale(.96)}
+
+/* ---------- toast ---------- */
+.toast{position:absolute;left:50%;bottom:12px;transform:translateX(-50%) translateY(6px);
+  background:rgba(10,18,38,.96);border:1px solid rgba(63,169,245,.4);color:#eaf0ff;
+  padding:6px 14px;border-radius:99px;font-size:12px;opacity:0;pointer-events:none;
+  transition:opacity .2s,transform .2s;max-width:88%;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}

@@ -285,6 +285,7 @@ class App:
             self.room_voice = RoomVoice(ctrl=self.ctrl, asr=self.ctrl.asr,
                                         audio=self.audio, home=self.home,
                                         db=self.db, music=self.music, log=log)
+            self.ctrl.room_voice = self.room_voice   # 入住/退房联动用
         except Exception as e:
             self.room_voice = None
             log("[room] 初始化失败: %s" % e)
@@ -333,6 +334,11 @@ class App:
             if t == "pir":
                 BUS.publish("home_pir", {"pir": ev.get("value")})
                 log("[home] 人体感应 %s" % ("有人" if ev.get("value") else "无人"))
+                if ev.get("value"):
+                    try:
+                        self._on_pir_enter()
+                    except Exception as e:
+                        log("[link] 入室联动异常: %s" % e)
             elif t == "gas":
                 gas = int(ev.get("value") or 0)
                 BUS.publish("home_gas", {"gas": gas, "alarm": gas > 2500})
@@ -345,9 +351,84 @@ class App:
                     except Exception:
                         wid = None
                     BUS.publish("home_alarm", {"gas": gas, "workorder": wid})
-                    self.audio.say("警告，客房燃气浓度超标，请立即检查")
+                    self.audio.say("警告，客房燃气浓度超标，请立即检查", sink=getattr(self.audio, "room_sink", "") or None)
         except Exception as e:
             log("[home] 事件处理异常: %s" % e)
+
+    # ---------- 入住状态联动（基于当前在住订单） ----------
+    def _first_inhouse(self):
+        try:
+            orders = self.db.inhouse_orders()
+            return orders[0] if orders else None
+        except Exception:
+            return None
+
+    def _link_note(self, text, reply, action="联动"):
+        """把联动写进客房对话（+ 客房音响播报）。"""
+        rv = getattr(self, "room_voice", None)
+        try:
+            if rv is not None:
+                rv.note_chat(text, reply, action)
+                rv._last_reply_ts = time.time()
+            self.audio.say(reply, sink=getattr(self.audio, "room_sink", "") or None)
+        except Exception:
+            pass
+
+    def _on_door_open(self):
+        """首次开门联动：入住后第一次开门 → 光照暗就自动亮灯。"""
+        order = self._first_inhouse()
+        if not order:
+            return
+        oid = order.get("id")
+        if getattr(self, "_door_linked_order", None) == oid:
+            return                       # 本次入住已经联动过（不是首次开门）
+        try:
+            data = self.home.data or {}
+            lux = data.get("lux")
+        except Exception:
+            lux = None
+        self._door_linked_order = oid
+        if lux is None:
+            return
+        if float(lux) < 40:              # 光照暗 → 开灯
+            ok = False
+            try:
+                ok = bool(self.home.light(True))
+            except Exception:
+                ok = False
+            msg = ("检测到您回房，光线较暗（%d lx），已为您开灯" % int(lux)) if ok else \
+                  ("检测到您回房，光线较暗（%d lx），开灯没成功，请手动开灯或告诉我" % int(lux))
+            self.db.audit("linkage", {"kind": "first_door", "room": order["room"],
+                                      "lux": lux, "light": ok})
+            self._link_note("开门联动 · 首次回房", msg, "回房联动")
+        else:
+            msg = "检测到您回房，光线充足（%d lx），不用开灯" % int(lux)
+            self.db.audit("linkage", {"kind": "first_door", "room": order["room"],
+                                      "lux": lux, "light": None})
+            self._link_note("开门联动 · 首次回房", msg, "回房联动")
+
+    def _on_pir_enter(self):
+        """住客进入联动：室温偏高且风扇没开 → 给一次风扇建议（每次入住一次）。"""
+        order = self._first_inhouse()
+        if not order:
+            return
+        oid = order.get("id")
+        if getattr(self, "_advised_order", None) == oid:
+            return
+        try:
+            data = self.home.data or {}
+            temp = data.get("temp")
+            fan = int(data.get("fan") or 0)
+        except Exception:
+            return
+        if temp is None:
+            return
+        if float(temp) >= 27.0 and fan <= 0:
+            self._advised_order = oid
+            msg = "室温 %.1f 度，有点热。说一句「有点热」，我帮您开风扇。" % float(temp)
+            self.db.audit("linkage", {"kind": "enter_temp", "room": order["room"],
+                                      "temp": float(temp), "fan": fan})
+            self._link_note("入室联动 · 温度建议", msg, "温度建议")
 
     def start(self):
         self.scanner.start()
@@ -418,13 +499,24 @@ class App:
                 log("[lock] CARDBIND 处理失败: %s (value=%r)" % (e, value))
         elif kind == "DOOR":
             log("[lock] 门磁：%s" % value)
+            if str(value).startswith("open"):
+                try:
+                    self._on_door_open()
+                except Exception as e:
+                    log("[link] 开门联动异常: %s" % e)
         elif kind == "ALARM":
             log("[lock] 告警：%s" % value)
     def _on_idcard(self, name, idno, extra=None):
         """读卡器回调：先记住证件照路径，再交给状态机。"""
         if extra and extra.get("photo_path"):
+            old = getattr(self.ctrl, "id_photo_path", None)
+            if old and old != extra["photo_path"]:
+                try:
+                    os.remove(old)          # 上一张证件照用完即删
+                except Exception:
+                    pass
             self.ctrl.id_photo_path = extra["photo_path"]
-            log("[idcard] 证件照可用于比对: %s" % extra["photo_path"])
+            log("[idcard] 证件照仅用于本次核验（用后即删）")
             self.face.precompute_id(extra["photo_path"], key=idno)   # 后台先算特征
         return self.ctrl.on_idcard(name, idno, extra)
 
@@ -462,7 +554,8 @@ class App:
                                 interpolation=_cv.INTER_CUBIC)
             log("[face] 证件照 %dx%d 已放大到 %dx%d" % (iw, ih, id_bgr.shape[1], id_bgr.shape[0]))
 
-        # 连拍 3 帧（间隔 0.18s，让表情/姿态略有变化，便于多帧判定）
+        # 连拍：直接取摄像头已解码的 numpy 帧（不再 JPEG 编码→解码往返），
+        # 取到 n 帧不同的帧就开始算；最后一帧后不再等 0.18s（省 ~0.5s）
         frames = []
         live_files = d.get("livefiles") if _debug else None
         if live_files:
@@ -471,40 +564,42 @@ class App:
                 if img is not None:
                     frames.append(img)
         else:
-            n = int(d.get("frames") or 3)
-            for _ in range(max(1, min(n, 5))):
-                data = self.camera.jpeg(640, 88)
-                if data:
-                    arr = _np.frombuffer(data, _np.uint8)
-                    img = _cv.imdecode(arr, _cv.IMREAD_COLOR)
-                    if img is not None:
-                        frames.append(img)
-                time.sleep(0.18)
+            n = max(1, min(int(d.get("frames") or 3), 5))
+            deadline = time.time() + 1.5
+            last_ts = None
+            while len(frames) < n and time.time() < deadline:
+                img = self.camera.read()
+                ts = getattr(self.camera, "last_ts", 0)
+                if img is not None and ts != last_ts:
+                    frames.append(img)
+                    last_ts = ts
+                else:
+                    time.sleep(0.02)
 
         if not frames:
             return {"ok": False, "decision": "retry", "score": 0.0,
                     "reason": "摄像头没有画面，请检查摄像头连接", "ms": 0}
 
-        # 现场照留档（只留一帧，便于排查；不用于训练）
+        # 现场照：默认**不落盘**（隐私）；只有 face_debug 调试模式才留一帧
         shot = None
-        try:
-            ts = time.strftime("%Y%m%d_%H%M%S")
-            shot = os.path.join(os.environ.get("ZHIKONG_HOME", "/opt/zhikong"),
-                                "data", "photos", "face_%s.jpg" % ts)
-            os.makedirs(os.path.dirname(shot), exist_ok=True)
-            _cv.imwrite(shot, frames[-1])
-        except Exception:
-            shot = None
+        if _debug:
+            try:
+                ts = time.strftime("%Y%m%d_%H%M%S")
+                shot = os.path.join(os.environ.get("ZHIKONG_HOME", "/opt/zhikong"),
+                                    "data", "photos", "face_%s.jpg" % ts)
+                os.makedirs(os.path.dirname(shot), exist_ok=True)
+                _cv.imwrite(shot, frames[-1])
+            except Exception:
+                shot = None
 
         r = self.face.verify(id_bgr, frames, id_path=id_path,
-                                 id_key=((self.ctrl.state or {}).get("idno")))
+                             id_key=((self.ctrl.state or {}).get("idno")))
         r["photo_path"] = shot
         r["frames"] = len(frames)
-        log("[face] 结论=%s 分数=%.3f 耗时=%dms 帧数=%d %s" % (
-            r.get("decision"), r.get("score", 0), r.get("ms", 0),
-            len(frames), r.get("reason", "")))
+        log("[face] 结论=%s 分数=%.3f 有效帧=%s/%d 耗时=%dms %s 明细=%s" % (
+            r.get("decision"), r.get("score", 0), r.get("valid", "-"), len(frames),
+            r.get("ms", 0), r.get("reason", ""), r.get("latency")))
         return r
-
 
 
 APP = None
@@ -530,22 +625,32 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 浏览器/轮询把连接断了，正常现象
 
     def _json(self, obj, code=200):
         self._send(code, obj)
 
     def _body(self):
+        # 缓存：do_POST 一进来会先调一次把 body 读干净，
+        # 避免 handler 不读 body 时 keep-alive 连接错位（下一个请求会变成 "{}GET ..." → 501）
+        if getattr(self, "_body_cache", None) is not None:
+            return self._body_cache
         n = int(self.headers.get("Content-Length") or 0)
         if not n:
-            return {}
+            self._body_cache = {}
+            return self._body_cache
         raw = self.rfile.read(n)
         try:
-            return json.loads(raw.decode("utf-8"))
+            d = json.loads(raw.decode("utf-8"))
         except Exception:
-            return {}
+            d = {}
+        self._body_cache = d if isinstance(d, dict) else {}
+        return self._body_cache
 
     def _static(self, rel, base):
         rel = urllib.parse.unquote(rel).lstrip("/")
@@ -558,12 +663,81 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype)
 
     # ---------- GET ----------
+    def _voice_any(self, d):
+        """统一语音入口（一体机语音面板）：
+        先走客房助手指令（灯/风扇/音乐/送物/环境/报修），chat 再交给 ctrl.voice
+        （空调/窗帘/FAQ/寒暄/大模型）。对话不写客房 history；播报走一体机音响。"""
+        text = (d.get("text") or "").strip()
+        rv = getattr(APP, "room_voice", None)
+        if not text or rv is None:
+            return APP.ctrl.voice(text, d.get("room"))
+        _orig_text = text
+        try:
+            _woke, _rest = rv.strip_wake(text)
+            if _woke and _rest:
+                text = _rest          # 去掉「小芯小芯」前缀再处理
+        except Exception:
+            pass
+        _h_before = len(rv.history)
+        rv.last_text = text
+        try:
+            rv._sink_override = ""          # 一体机音响
+        except Exception:
+            pass
+        try:
+            r = rv.handle(text, d.get("room"))
+            if r.get("kind") == "chat":
+                # 大模型问答期间先让常驻监听让出：省 CPU（LLM 更快）、也避免抢麦
+                _rvw = self._pause_room_voice()
+                try:
+                    v = APP.ctrl.voice(text, d.get("room"))
+                finally:
+                    self._resume_room_voice(_rvw)
+                v.setdefault("text", _orig_text)
+                return v
+            mid = "%d-k" % int(time.time() * 1000)
+            return {"id": mid, "text": _orig_text, "reply": r.get("reply", ""),
+                    "action": r.get("action"), "kind": r.get("kind"),
+                    "room": d.get("room") or "8801"}
+        finally:
+            try:
+                del rv._sink_override
+            except Exception:
+                pass
+            try:
+                with rv._lk:
+                    del rv.history[_h_before:]   # 不进客房屏 history
+            except Exception:
+                pass
+
+    def _pause_room_voice(self):
+        """共享麦克风：让客房常驻唤醒监听先让出麦克风再监听。
+        返回 rv 表示稍后要恢复；None 表示本来没在跑（或未启用）。"""
+        rv = getattr(APP, "room_voice", None)
+        if rv is None or not bool(getattr(rv, "running", False)):
+            return None
+        try:
+            rv.stop()
+            return rv
+        except Exception:
+            return None
+
+    def _resume_room_voice(self, rv):
+        if rv is not None:
+            try:
+                rv.start()
+            except Exception:
+                pass
+
     def do_GET(self):
+        self._body_cache = None
         u = urllib.parse.urlparse(self.path)
         p = u.path
         try:
             if p in ("/", "/index.html"):
                 return self._static("index.html", WEB_DIR)
+            if p in ("/room", "/room.html"):
+                return self._static("room.html", WEB_DIR)
             if p.startswith("/static/"):
                 return self._static(p[len("/static/"):], WEB_DIR)
             if p.startswith("/voice/"):
@@ -612,7 +786,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "lock_driver": APP.lock.transport,
                                    "asr": (APP.ctrl.asr.status() if getattr(APP.ctrl, "asr", None)
                                            else {"engine": "none"}),
-                                   "llm": ({"ready": bool(getattr(APP.ctrl.llm, "_server_ok", False))}
+                                   "llm": ({"ready": bool(APP.ctrl.llm._healthy())}
                                            if getattr(APP.ctrl, "llm", None) else {"ready": False})})
             if p == "/api/workorders":
                 return self._json({"items": APP.db.workorders(20)})
@@ -680,13 +854,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        self._body_cache = None   # 每个请求重置：Handler 实例会在 keep-alive 上复用
         u = urllib.parse.urlparse(self.path)
         p = u.path
+        try:
+            self._body()          # 先读干净请求体，防止 keep-alive 连接错位
+        except Exception:
+            pass
         try:
             if p == "/api/session/start":
                 APP.audio.flush()
                 return self._json(APP.ctrl.start())
             if p == "/api/idcard/mock":
+                # 决赛版：关闭模拟刷卡（与 face 的模拟/跳过入口一起关闭）
+                if not bool(CONF.get("kiosk", {}).get("face_allow_bypass", False)):
+                    return self._json({"ok": False, "msg": "决赛版已关闭模拟刷卡，请刷真实身份证"})
                 APP.ctrl.mock_idcard()
                 return self._json(APP.ctrl.snapshot())
             if p == "/api/idcard/inject":
@@ -694,6 +876,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": ok})
             if p == "/api/face":
                 return self._json(self._face())
+            if p == "/api/face/review":
+                return self._json(self._face_review())
             if p.startswith("/api/room/"):
                 no = p.rsplit("/", 1)[-1]
                 return self._json(APP.ctrl.choose_room(no))
@@ -768,27 +952,40 @@ class Handler(BaseHTTPRequestHandler):
                 ok = APP.home.beep(int(self._body().get("ms", 150) or 150))
                 return self._json({"ok": ok})
             if p == "/api/checkout":
-                # 退房：room=房间（前台用）；pin=开门码（客人自助用）
+                # 退房：phone=客人手机号（自助）；pin=开门码（备用）；room=房间（前台）
                 APP.audio.flush()
                 body = self._body()
+                phone = str(body.get("phone", "") or "").strip()
+                if phone:
+                    return self._json(APP.ctrl.checkout_by_phone(phone))
                 pin = str(body.get("pin", "") or "").strip()
                 if pin:
                     return self._json(APP.ctrl.checkout_by_code(pin))
                 room = str(body.get("room", "") or "").strip() or None
-                return self._json(APP.ctrl.checkout(room))
+                snap = APP.ctrl.checkout(room)
+                # 撤销失败 → 进入 pending（待处理）；给前台界面明确的 ok:false
+                if isinstance(snap, dict) and snap.get("step") == "pending":
+                    return self._json(dict(snap, ok=False,
+                                           msg="门锁凭证撤销失败，已转前台处理"))
+                return self._json(dict(snap or {}, ok=True))
             if p == "/api/back":
                 APP.audio.flush()
                 return self._json(APP.ctrl.back())
             if p == "/api/voice":
                 d = self._body()
-                return self._json(APP.ctrl.voice(d.get("text", ""), d.get("room")))
+                return self._json(self._voice_any(d))
             # 真正的流式大模型问答：立刻返回 id，内容通过 SSE 逐字推送
             if p == "/api/chat/stream":
                 d = self._body()
                 return self._json(APP.ctrl.chat_stream(d.get("text", "")))
             if p == "/api/voice/listen":
                 d = self._body()
-                return self._json(APP.ctrl.listen(float(d.get("seconds") or 4.0)))
+                _secs = float(d.get("seconds") or 4.0)
+                _rv = self._pause_room_voice()
+                try:
+                    return self._json(APP.ctrl.listen(_secs))
+                finally:
+                    self._resume_room_voice(_rv)
             # ---------- 客房语音助手（唤醒词 小芯） ----------
             if p == "/api/assistant/voice":
                 d = self._body()
@@ -806,29 +1003,61 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(dict(r, ok=True, woke=True))
                 r = rv.handle(rest, d.get("room"))
                 if r.get("kind") == "chat":
-                    v = APP.ctrl.voice(rest)
+                    v = APP.ctrl.voice(rest, sink=getattr(APP.audio, "room_sink", "") or None, source="room")
                     r = {"reply": v.get("reply", ""), "action": v.get("action"),
                          "kind": "chat", "ok": True}
+                    try:
+                        rv.note_chat(text, r["reply"], r["action"])
+                    except Exception:
+                        pass
                 return self._json(dict(r, ok=True, woke=True, text=text))
             if p == "/api/assistant/listen":
                 d = self._body()
                 rv = getattr(APP, "room_voice", None)
                 if not rv or not rv.asr:
                     return self._json({"ok": False, "reply": "语音识别未就绪"})
-                ok, text = rv.asr.listen(float(d.get("seconds") or 2.0))
-                if not ok:
-                    return self._json({"ok": False, "reply": text, "text": ""})
-                rv.last_text = text
-                woke, rest = rv.strip_wake(text)
-                # 按键触发时唤醒词可以不喊（本来就是你主动按的），
-                # 但说了"小芯小芯，开灯"也要能正确剥离
-                cmd = rest if woke else text
-                r = rv.handle(cmd) if cmd else rv._ret("我在，您请说", "唤醒", "唤醒")
-                if r.get("kind") == "chat" and APP.ctrl:
-                    v = APP.ctrl.voice(cmd)
-                    r = {"reply": v.get("reply", ""), "action": v.get("action"),
-                         "kind": "chat"}
-                return self._json(dict(r, ok=True, woke=True, text=text))
+                _secs = float(d.get("seconds") or 2.0)
+                _src = str(d.get("source") or "room").strip() or "room"
+                _h_before = len(rv.history)
+                _rv = self._pause_room_voice()      # 共享麦克风：先让常驻监听让出
+                if _src == "kiosk":
+                    try:
+                        rv._sink_override = ""      # 一体机自己的对话 → 一体机音响
+                    except Exception:
+                        pass
+                try:
+                    ok, text = rv.asr.listen(_secs)
+                    if not ok:
+                        return self._json({"ok": False, "reply": text, "text": ""})
+                    rv.last_text = text
+                    woke, rest = rv.strip_wake(text)
+                    # 按键触发时唤醒词可以不喊（本来就是你主动按的），
+                    # 但说了"小芯小芯，开灯"也要能正确剥离
+                    cmd = rest if woke else text
+                    r = rv.handle(cmd) if cmd else rv._ret("我在，您请说", "唤醒", "唤醒")
+                    if r.get("kind") == "chat" and APP.ctrl:
+                        _sink = None if _src == "kiosk" else (getattr(APP.audio, "room_sink", "") or None)
+                        v = APP.ctrl.voice(cmd, sink=_sink, source=_src)
+                        r = {"reply": v.get("reply", ""), "action": v.get("action"),
+                             "kind": "chat"}
+                        try:
+                            rv.note_chat(text, r["reply"], r["action"])
+                        except Exception:
+                            pass
+                    return self._json(dict(r, ok=True, woke=True, text=text))
+                finally:
+                    if _src == "kiosk":
+                        try:
+                            del rv._sink_override
+                        except Exception:
+                            pass
+                        # 一体机自己的对话不进客房屏的 history
+                        try:
+                            with rv._lk:
+                                del rv.history[_h_before:]
+                        except Exception:
+                            pass
+                    self._resume_room_voice(_rv)
             if p == "/api/assistant/start":
                 rv = getattr(APP, "room_voice", None)
                 if not rv:
@@ -863,7 +1092,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/kiosk/exit":
                 # 长按 logo 退出：关掉浏览器窗口，回到桌面（后端继续跑）
                 log("[app] kiosk exit requested")
-                subprocess.Popen(["pkill", "-f", "chromium.*127.0.0.1:8080"])
+                subprocess.Popen(["pkill", "-f", "chromium.*chromium-kiosk"])
                 return self._json({"ok": True, "msg": "已退出到桌面"})
             if p == "/api/workorders/next":
                 w = APP.db.next_workorder()
@@ -879,6 +1108,8 @@ class Handler(BaseHTTPRequestHandler):
                 log("[ui] %s %s,%s type=%s target=%s" % (d.get("ev"), d.get("x"), d.get("y"),
                                                          d.get("type"), d.get("target")))
                 return self._json({"ok": True})
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Exception:
             log("POST %s failed: %s" % (p, traceback.format_exc()))
             return self._json({"ok": False, "error": "server error"}, 500)
@@ -888,23 +1119,22 @@ class Handler(BaseHTTPRequestHandler):
         d = self._body()
         if APP.ctrl.state["step"] != "face":
             return APP.ctrl.snapshot()
-        # 测试模式：不采集画面，直接放行（客户要的"走个样子"）
-        if CONF.get("kiosk", {}).get("face_sim", True) and not d.get("real"):
-            APP.ctrl.on_face(None, 0.96)
-            return APP.ctrl.snapshot()
-        if d.get("skip"):
-            # 测试模式：人脸页点「跳过人脸」，直接放行（审计里留痕）
-            log("[face] 测试跳过（未做人脸比对）")
-            APP.ctrl.on_face(None, 0.99)
-            snap = APP.ctrl.snapshot()
-            snap["face"] = {"ok": True, "decision": "skip", "score": 0.99,
-                            "reason": "测试模式：已跳过人脸比对", "ms": 0}
-            return snap
-
-        if CONF.get("kiosk", {}).get("face_sim", False) and not d.get("real"):
-            # 显式要求模拟（演示/无模型时的兜底）
-            APP.ctrl.on_face(None, 0.96)
-            return APP.ctrl.snapshot()
+        # 决赛版：**关闭「模拟核验 / 跳过人脸」入口**。
+        # 仅当配置显式 kiosk.face_allow_bypass=true（默认 false，config 里也不开）才保留演示入口。
+        allow_bypass = bool(CONF.get("kiosk", {}).get("face_allow_bypass", False))
+        if allow_bypass and not d.get("real"):
+            if CONF.get("kiosk", {}).get("face_sim", False):
+                log("[face] face_allow_bypass 模拟通过")
+                APP.ctrl.on_face(None, 0.96, decision="sim")
+                return APP.ctrl.snapshot()
+            if d.get("skip"):
+                log("[face] face_allow_bypass 跳过（未做人脸比对）")
+                APP.ctrl.on_face(None, 0.99, reason="测试模式：已跳过人脸比对",
+                                 decision="skip")
+                snap = APP.ctrl.snapshot()
+                snap["face"] = {"ok": True, "decision": "skip", "score": 0.99,
+                                "reason": "测试模式：已跳过人脸比对", "ms": 0}
+                return snap
 
         res = APP.verify_face(d)
         path = res.get("photo_path")
@@ -913,10 +1143,33 @@ class Handler(BaseHTTPRequestHandler):
             res.get("score", 0.0),
             passed=bool(res.get("ok")),
             reason=res.get("reason", ""),
+            decision=res.get("decision", ""),
+            ms=res.get("ms", 0), frames=res.get("frames", 0),
+            valid=res.get("valid", 0),
         )
         snap = APP.ctrl.snapshot()
         snap["face"] = {k: v for k, v in res.items() if k != "photo_path"}
         return snap
+
+    def _face_review(self):
+        """人工复核（工作人员在 staff 模式下操作）：
+        approve=true → 复核通过（此刻才允许进入下一步/产生门锁授权）；
+        approve=false → 复核不通过，回到重试。
+        """
+        d = self._body()
+        st = APP.ctrl.state
+        if st.get("step") != "face" or not st.get("face_review"):
+            return APP.ctrl.snapshot()
+        if d.get("approve"):
+            APP.db.audit("face_review_approved",
+                         {"score": st.get("face_score"),
+                          "by": str(d.get("by") or "staff")[:20]})
+            APP.ctrl.on_face(None, float(st.get("face_score") or 0.0), passed=True,
+                             reason="人工复核通过", decision="manual")
+        else:
+            APP.db.audit("face_review_rejected", {"score": st.get("face_score")})
+            APP.ctrl.face_review_reset()
+        return APP.ctrl.snapshot()
 
     def do_OPTIONS(self):
         self.send_response(204)

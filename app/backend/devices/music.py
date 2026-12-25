@@ -15,6 +15,11 @@ import subprocess
 import threading
 import time
 
+try:
+    from ..config import CONF
+except Exception:
+    CONF = {}
+
 MEDIA_DIR = '/opt/zhikong/media/music'
 EXTS = ('.mp3', '.wav', '.flac', '.m4a', '.ogg')
 
@@ -29,6 +34,23 @@ class MusicPlayer:
         self._paused = False
         self._lock = threading.Lock()
         self._tracks = self._scan()
+        # 客房音乐走房间音响（config.json -> audio.room_serial 解析出来的 node.name）
+        try:
+            self._room_sink = os.environ.get("ZHIKONG_MUSIC_SINK", "")
+            if not self._room_sink:
+                from .audio import Audio
+                a = Audio.__new__(Audio)  # 只借它的解析逻辑，不初始化音频线程
+                a.log = log
+                a.setpriv = shutil.which("setpriv")
+                a.run_uid = os.environ.get("ZHIKONG_AUDIO_UID", "1000")
+                a.kiosk_serial = str(((CONF.get("audio") or {}) if isinstance(CONF, dict) else {}).get("kiosk_serial") or "")
+                a.room_serial = str(((CONF.get("audio") or {}) if isinstance(CONF, dict) else {}).get("room_serial") or "")
+                a.kiosk_sink = ""
+                a.room_sink = ""
+                a._resolve_sinks()
+                self._room_sink = a.room_sink
+        except Exception:
+            self._room_sink = ""
 
     def _scan(self):
         try:
@@ -65,7 +87,10 @@ class MusicPlayer:
     def _spawn(self, path):
         cmd = ['mpv', '--no-video', '--really-quiet', '--force-window=no',
                '--no-terminal', '--loop-playlist=inf',
-               '--volume=%d' % self.volume, path]
+               '--volume=%d' % self.volume]
+        if self._room_sink:
+            cmd.append('--audio-device=pulse/' + self._room_sink)
+        cmd.append(path)
         # 后端是 root，但 PipeWire 属于桌面用户（默认 1000）：
         # 不切用户就连不上 /run/user/1000/pipewire-0，mpv 会立刻退出。
         env = dict(os.environ)

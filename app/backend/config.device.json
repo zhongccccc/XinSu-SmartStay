@@ -1,0 +1,56 @@
+{
+  "devices": {
+    "scanner_name_re": "(?i)(barcode|bar code|scanner|scan|扫码|二维码|qr|usbscn|scn|rfid|reader|读卡|ic card|id card|pos)",
+    "lock": {
+      "transport": "auto",
+      "port": "/dev/ttyUSB1",
+      "baud": 115200
+    },
+    "home_sim": false,
+    "camera_disabled": false
+  },
+  "idcard": {
+    "mode": "webapi",
+    "url": "http://127.0.0.1:7846",
+    "interval": 0.4,
+    "timeout": 20
+  },
+  "rfid": {
+    "enabled": true,
+    "transport": "serial",
+    "port": "/dev/ttyUSB0",
+    "baud": 9600
+  },
+  "kiosk": {
+    "idle_timeout": 120,
+    "face_sim": false,
+    "face_debug": true
+  },
+  "camera": {
+    "rotate": 180
+  },
+  "sms": {
+    "enabled": true,
+    "provider": "spug",
+    "url": "https://push.spug.cc/sms/R9mFTPLmQNCMCm53S_lwOQ"
+  },
+  "llm": {
+    "model": "/opt/llm/models/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    "server_bin": "/opt/llm/src/llama.cpp/build_g14/bin/llama-server",
+    "port": 8090,
+    "threads": 6,
+    "max_tokens": 48,
+    "n_ctx": 1024
+  },
+  "asr": {
+    "engine": "sensevoice",
+    "enabled": true,
+    "home": "/opt/asr-llm-tts",
+    "seconds": 4.0
+  },
+  "audio": {
+    "kiosk_serial": "958E8A197CC84453",
+    "room_serial": "B58D8A1971604553",
+    "mic_match": "C-Media"
+  }
+}

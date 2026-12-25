@@ -107,8 +107,23 @@ class LocalFaceVerifier:
                     "reason": "比对模块不可用：" + self._err, "ms": 0}
 
         t0 = time.time()
+        # 优先用「刷身份证后后台预计算」的证件照特征（_id_cache 命中）；
+        # 命中就不必再对证件照做一次 检测+对齐+特征提取（省 ~0.5s）。
+        id_emb = None
+        id_cached = False
+        if id_path:
+            try:
+                id_emb = self.embed_id(id_path, key=id_key or id_path)
+                id_cached = id_emb is not None
+            except Exception:
+                id_emb = None
         try:
-            r = v.verify(id_bgr, live_frames)
+            # verify_fast：首帧+末帧做检测（中间帧复用关键点），比逐帧检测省 ~0.4s
+            _vf = getattr(v, "verify_fast", None) or v.verify
+            if id_emb is not None:
+                r = _vf(id_bgr, live_frames, id_embedding=id_emb)
+            else:
+                r = _vf(id_bgr, live_frames)
         except Exception as e:
             return {"ok": False, "decision": "error", "score": 0.0,
                     "reason": "比对异常：%s: %s" % (type(e).__name__, e),
@@ -136,6 +151,12 @@ class LocalFaceVerifier:
             reason = "画面里没有检测到人脸，请正对摄像头、让脸部占满取景框"
         elif errs and not scores_ok(errs):
             reason = "画面质量不达标：" + errs[0]
+        # 有效帧（通过质量门控、算出相似度的帧）
+        valid_scores = []
+        for f in frames:
+            sc = getattr(f, "score", None)
+            if sc is not None:
+                valid_scores.append(round(float(sc), 3))
         return {
             "ok": decision == "pass",
             "decision": decision,            # pass / retry / review / error
@@ -143,6 +164,11 @@ class LocalFaceVerifier:
             "reason": reason,
             "ms": ms,
             "frames": len(frames),
+            "valid": len(valid_scores),
+            "scores": valid_scores,
+            "latency": {k: round(v, 1) for k, v in
+                        (getattr(r, "latency_ms", {}) or {}).items()},
+            "id_cached": id_cached,
         }
 
     def warmup(self):

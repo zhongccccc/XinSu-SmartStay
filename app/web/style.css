@@ -1,4 +1,4 @@
-﻿:root{
+:root{
   --bg:#0b1020; --bg2:#121a33; --card:#182344; --line:#27335c;
   --fg:#eaf0ff; --dim:#8fa0c8; --acc:#3fa9f5; --acc2:#22d3a6;
   --warn:#ffb020; --bad:#ff5a6a;
@@ -499,8 +499,7 @@ body.admin .admin-badge{
   box-shadow:0 3px 10px rgba(34,211,166,.35)}
 .osk-key.space{flex:2.6;font-size:14px;font-weight:500;color:#a9bade}
 
-/* 联系方式页的「改用邮箱 / 改用手机号」按钮 */
-.phone-actions{margin-top:12px;display:flex;gap:10px}
+/* 分段按钮（入住时间页的日期/晚数/时间选项） */
 .seg{font-size:13px;padding:9px 16px;border-radius:10px;cursor:pointer;color:#cfe0ff;
   background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
   border:1px solid rgba(140,175,255,.25)}
@@ -537,3 +536,13 @@ body.admin .admin-badge{
 .stay-sum b{font-size:16px;color:#eaf6ff}
 .stay-sum b#stayTotal{color:#39e0b0}
 #btnStayOk{max-width:200px;padding:10px 14px;font-size:14px}
+
+/* ---------- 人脸核验结果明细（有效帧 / 相似度 / 判定 / 耗时） ---------- */
+.face-result{margin-top:10px; font-size:14px; line-height:1.7; color:#cfe0ff; min-height:22px}
+.face-result b{color:#fff}
+.face-result .ok{color:#22d3a6}
+.face-result .bad{color:#ff9aa8}
+.face-result .review{color:#ffb020}
+
+/* ---------- 待处理页（门锁未授权 / 撤销失败） ---------- */
+.done-icon.warn{background:linear-gradient(135deg,#ffcf6a,#ffb020); color:#3b2600}

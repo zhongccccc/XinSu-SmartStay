@@ -7,6 +7,8 @@
 模型来自 SpaceMiT 官方示例 /opt/asr-llm-tts/src/asr/models。
 """
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -23,6 +25,7 @@ class SenseVoiceASR:
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._err = None
+        self._cur_proc = None         # 当前 pw-record 进程（供 abort 打断）
         if enabled:
             threading.Thread(target=self._load, daemon=True, name="asr-load").start()
 
@@ -71,6 +74,67 @@ class SenseVoiceASR:
             pass
         return 'default'
 
+    # ---------- 麦克风设备 ----------
+    def _wpctl(self, args):
+        """以桌面用户身份跑 wpctl（PipeWire 会话属于 uid 1000）。"""
+        cmd = ['wpctl'] + args
+        if os.geteuid() == 0 and shutil.which('setpriv'):
+            cmd = ['setpriv', '--reuid=1000', '--regid=1000', '--init-groups'] + cmd
+        env = dict(os.environ)
+        env.setdefault('XDG_RUNTIME_DIR', '/run/user/1000')
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=4, env=env).stdout
+        except Exception:
+            return ''
+
+    def _mic_target(self):
+        """返回真麦克风（C-Media PCM2902）source 的 node.name；找不到返回空（用默认 source）。
+
+        不能依赖 PipeWire 默认 source：插了两只 Jieli USB 音响后，默认 source 会变成
+        音响自带的麦（几乎没声音），导致 ASR 一直「没检测到说话 / 麦克风录音失败」。
+        """
+        try:
+            from ..config import CONF
+            match = ((CONF or {}).get("audio") or {}).get("mic_match")
+        except Exception:
+            match = None
+        if match is None:
+            match = 'C-Media'
+        if not match:
+            return ''
+        out = self._wpctl(['status'])
+        if not out:
+            return ''
+        ids = []
+        in_src = False
+        for line in out.splitlines():
+            if 'Sources:' in line:
+                in_src = True
+                continue
+            if in_src and ('Source endpoints' in line or 'Streams:' in line
+                           or 'Clients:' in line):
+                break
+            if in_src:
+                m = re.search(r'(\d+)\.\s+', line)
+                if m:
+                    ids.append(m.group(1))
+        for sid in ids:
+            insp = self._wpctl(['inspect', sid])
+            m = re.search(r'node\.name\s*=\s*"([^"]+)"', insp or '')
+            if m and match.lower() in m.group(1).lower():
+                return m.group(1)
+        return ''
+
+    def abort(self):
+        """打断当前进行中的录音（让出麦克风时用）——终止 pw-record，read 立即返回。"""
+        p = getattr(self, '_cur_proc', None)
+        if p is not None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
     def record(self, seconds=2.5, path=None):
         """录音：说完自动停，并且裁掉前后静音——只把人声那段送去识别。
 
@@ -88,10 +152,15 @@ class SenseVoiceASR:
         thresh = 0.020                   # 人声能量阈值
 
         try:
+            _cmd = ['pw-record', '--rate', str(rate), '--channels', '1',
+                    '--format', 's16']
+            _mic = self._mic_target()
+            if _mic:
+                _cmd += ['--target', _mic]
+            _cmd.append('-')
             proc = subprocess.Popen(
-                ['pw-record', '--rate', str(rate), '--channels', '1',
-                 '--format', 's16', '-'],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                _cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self._cur_proc = proc
         except Exception as e:
             self.log("[asr] pw-record 启动失败(%s)，改用 arecord" % e)
             proc = None
@@ -131,6 +200,7 @@ class SenseVoiceASR:
                         proc.kill()
                     except Exception:
                         pass
+                self._cur_proc = None
 
             if frames and spoke >= min_speech:
                 # 裁掉开头静音（保留 0.2 秒预卷）和结尾静音
@@ -154,6 +224,7 @@ class SenseVoiceASR:
                 except Exception as e:
                     self.log("[asr] 写 wav 失败: %s" % e)
             self.log("[asr] 没检测到说话（%.1fs）" % total)
+            self._last_fail = "no-speech"
             return None
 
         # ---- 兜底：固定时长 arecord ----
@@ -165,6 +236,7 @@ class SenseVoiceASR:
             return path
         except Exception as e:
             self.log("[asr] 录音失败: %s" % e)
+            self._last_fail = "record-fail"
             return None
 
     # ---------- 识别 ----------
@@ -197,6 +269,8 @@ class SenseVoiceASR:
             return False, "语音识别未就绪"
         wav = self.record(seconds)
         if not wav:
+            if getattr(self, "_last_fail", "") == "no-speech":
+                return False, "没听清，请再说一次"
             return False, "麦克风录音失败"
         t0 = time.time()
         text = self.transcribe(wav)
