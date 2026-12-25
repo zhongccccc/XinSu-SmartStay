@@ -773,7 +773,8 @@ class Controller:
             # 撤销失败：订单不关、房间不释放
             try:
                 for o in self.db.active_orders():
-                    if o["room"] == room and o.get("status") in ("inhouse", "revoke_pending"):
+                    if o["room"] == room and o.get("status") in ("inhouse", "pending",
+                                                                  "revoke_pending"):
                         self.db.update_order(o["id"], status="revoke_pending",
                                              payload={"revoke": "failed: %s" % str(detail)[:120]})
                         break
@@ -789,8 +790,9 @@ class Controller:
         # 门锁确认撤销成功，才关单
         try:
             for o in self.db.active_orders():
-                if o["room"] == room and o.get("status") in ("inhouse", "revoke_pending"):
-                    self.db.checkout(o["id"])
+                if o["room"] == room and o.get("status") in ("inhouse", "pending",
+                                                              "revoke_pending"):
+                    self.db.checkout(o["id"])     # 含 pending（门锁从未确认）→ 前台可释放房间
                     break
         except Exception as e:
             self.db.audit("error", {"where": "order_checkout", "err": str(e)})
