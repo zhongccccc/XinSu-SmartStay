@@ -508,6 +508,15 @@ class App:
             log("[lock] 告警：%s" % value)
     def _on_idcard(self, name, idno, extra=None):
         """读卡器回调：先记住证件照路径，再交给状态机。"""
+        if (self.ctrl.state or {}).get("step") != "ident":
+            # 不在「刷证」步骤（待机/人脸/完成页…）：不接管这张卡，也不留下证件照
+            if extra and extra.get("photo_path"):
+                try:
+                    os.remove(extra["photo_path"])
+                except Exception:
+                    pass
+            log("[idcard] 当前非刷证步骤，忽略并已丢弃证件照")
+            return self.ctrl.snapshot()
         if extra and extra.get("photo_path"):
             old = getattr(self.ctrl, "id_photo_path", None)
             if old and old != extra["photo_path"]:

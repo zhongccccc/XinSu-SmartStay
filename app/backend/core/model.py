@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """入住状态机：待机 → 身份证 → 人脸 → 选房 → 支付 → 发卡 → 下发门锁 → 完成。"""
+import os
 import random
 import re
 import threading
@@ -322,8 +323,8 @@ class Controller:
         if not p:
             return
         try:
-            if os.path.exists(p):
-                os.remove(p)
+            if _os.path.exists(p):
+                _os.remove(p)
                 self.db.audit("privacy", {"action": "delete_id_photo"})
         except Exception as e:
             self.db.audit("error", {"where": "purge_id_photo", "err": str(e)})
