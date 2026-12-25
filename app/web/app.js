@@ -663,6 +663,30 @@ function toast(text) {
   TOAST_TIMER = setTimeout(() => t.classList.remove('on'), 4000);
 }
 
+/* 退房失败弹窗：复用 checkoutOk 的居中弹框（红框 + ! 图标），自动消失；
+   之前失败只把一行小字写在键盘下面，客人看不到，以为没反应。 */
+function coFailPopup(title, sub, ms) {
+  const ok = document.getElementById('checkoutOk');
+  if (!ok) return;
+  const box = ok.querySelector('.co-ok-box');
+  const ic = document.getElementById('coIcon');
+  const t = document.getElementById('coTitle');
+  const r = document.getElementById('coRoom');
+  const s = document.getElementById('coSub');
+  if (ic) ic.textContent = '!';
+  if (t) t.textContent = title || '退房未完成';
+  if (r) r.textContent = '';
+  if (s) s.textContent = sub || '';
+  if (box) box.classList.add('bad');
+  ok.classList.add('on');
+  clearTimeout(window.__coTimer);
+  window.__coTimer = setTimeout(() => {
+    ok.classList.remove('on');
+    if (box) box.classList.remove('bad');
+    if (ic) ic.textContent = '✓';
+  }, ms || 5000);
+}
+
 /* ---------- 交互 ---------- */
 /* 顶部按钮统一用 pointerdown 绑定（这块触摸屏常常只出 pointerdown、不出 click）。
    bindTap 定义在下方，这里用内联等价写法，避免依赖加载顺序。 */
@@ -1173,6 +1197,7 @@ if (/[?&]co=1/.test(location.search)) {
       msg.textContent = (r && r.msg) || '开门码不正确';
       buf = '';
       render();
+      try { coFailPopup('退房未完成', (r && r.msg) || '开门码不正确', 4500); } catch (_) {}
     }
   };
 
@@ -1232,10 +1257,13 @@ if (/[?&]co=1/.test(location.search)) {
       msg((r && r.msg) || '退房失败，请核对手机号', true);
       buf = '';
       render();
+      try { coFailPopup('退房未完成', (r && r.msg) || '退房失败，请核对手机号', 4500); } catch (_) {}
       return;
     }
     mask.classList.remove('on');
     const ok = document.getElementById('checkoutOk');
+    const boxOk = ok ? ok.querySelector('.co-ok-box') : null;
+    if (boxOk) boxOk.classList.remove('bad');
     const icon = document.getElementById('coIcon');
     if (icon) icon.textContent = '✓';
     document.getElementById('coTitle').textContent = '退房成功';
