@@ -663,6 +663,21 @@ function toast(text) {
   TOAST_TIMER = setTimeout(() => t.classList.remove('on'), 4000);
 }
 
+/* 退房键盘的数字行：每个字符占固定宽度（等宽格），否则 — 占位符(全角) 比数字宽，
+   每输一位整行就变窄、居中后 .pinbox 跟着缩 —— 就是“输数字的时候一直变小”。 */
+function setFixedCells(el, text) {
+  if (!el) return;
+  const frag = document.createDocumentFragment();
+  for (const ch of String(text || '')) {
+    const s = document.createElement('span');
+    s.className = 'cell';
+    s.textContent = ch;
+    frag.appendChild(s);
+  }
+  el.innerHTML = '';
+  el.appendChild(frag);
+}
+
 /* 退房失败弹窗：复用 checkoutOk 的居中弹框（红框 + ! 图标），自动消失；
    之前失败只把一行小字写在键盘下面，客人看不到，以为没反应。 */
 function coFailPopup(title, sub, ms) {
@@ -1160,7 +1175,7 @@ if (/[?&]co=1/.test(location.search)) {
 
   let buf = '';
   const render = () => {
-    disp.textContent = buf.padEnd(6, '·').split('').join(' ');
+    setFixedCells(disp, buf.padEnd(6, '·'));
   };
 
   const open = () => {
@@ -1220,7 +1235,7 @@ if (/[?&]co=1/.test(location.search)) {
   const msgEl = document.getElementById('coPhoneMsg');
   let buf = '';
 
-  const render = () => { disp.textContent = buf.padEnd(11, '—').split('').join(' '); };
+  const render = () => { setFixedCells(disp, buf.padEnd(11, '—')); };
   const msg = (t, bad) => {
     msgEl.textContent = t;
     msgEl.className = 'pinmsg' + (bad ? ' err' : '');
