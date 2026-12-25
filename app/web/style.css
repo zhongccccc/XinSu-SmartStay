@@ -272,8 +272,13 @@ body{display:flex;align-items:center;justify-content:center}
 /* 注意：这里原来有 backdrop-filter:blur(2px)。
    在 HDMI 1920×1080（整页 2.25 倍缩放、软件合成）下，全屏 backdrop blur 会让
    「退房手机号 / 开门码」键盘每按一个键重绘一次 ~1.2 秒 —— 已移除，改用更实的底色。 */
-.exitmask{position:absolute;inset:0;background:#05070f;z-index:30;
+/* position:fixed（#stage 有 transform → 相对舞台定位）= 连顶栏(时钟)/底栏一起盖住；
+   原来 absolute 只在 .main 里，顶栏时钟、底栏状态、呼叫前台按钮仍在变 → 像“背景在动”。 */
+.exitmask{position:fixed;inset:0;background:#05070f;z-index:30;
   display:none;align-items:center;justify-content:center}
+body:has(.exitmask.on) .topbar,
+body:has(.exitmask.on) .devbar,
+body:has(.exitmask.on) .call-staff{visibility:hidden}
 .exitmask.on{display:flex}
 .exitbox{background:linear-gradient(160deg,#16224a,#101a33);border:1px solid rgba(120,160,255,.25);
   border-radius:16px;padding:18px 22px;text-align:center;min-width:280px}
