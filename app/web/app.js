@@ -1652,3 +1652,36 @@ if (/[?&]cosheet=1/.test(location.search)) {
     doSkip();
   }, true);
 })();
+
+/* ---------- 交互性能探针（只在“慢”的时候上报 [ui] lag，平时几乎零开销） ---------- */
+(function perfProbe() {
+  const post = (ev, ms, target) => {
+    try {
+      fetch('/api/debug/click', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ev: ev, x: Math.round(ms), y: 0, type: 'perf', target: (target || '') + '' }) });
+    } catch (_) {}
+  };
+  try {
+    new PerformanceObserver((list) => {
+      list.getEntries().forEach((e) => { if (e.duration > 120) post('longtask', e.duration, (STATE && STATE.step) || ''); });
+    }).observe({ entryTypes: ['longtask'] });
+  } catch (_) {}
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const lag = now - last - 300;
+    last = now;
+    if (lag > 120) post('lag', lag, (STATE && STATE.step) || '');
+  }, 300);
+  document.addEventListener('pointerdown', (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    if (!t.closest('.osk-key') && !t.closest('.pingrid button') && !t.closest('.room')) return;
+    const t0 = performance.now();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const dt = performance.now() - t0;
+      if (dt > 80) post('keylag', dt,
+        ((t.dataset && (t.dataset.k || t.dataset.p || t.dataset.room || '')) || '?') + '@' + ((STATE && STATE.step) || ''));
+    }));
+  }, true);
+})();

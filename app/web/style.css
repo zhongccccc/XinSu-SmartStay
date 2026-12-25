@@ -12,6 +12,10 @@ body{display:flex;align-items:center;justify-content:center}
   transform-origin:center center;
   background:radial-gradient(880px 520px at 18% 0%,#16224a 0%,var(--bg) 55%,#05070f 100%);
   display:flex;flex-direction:column;overflow:hidden;
+  /* CSS 里 fit() 会给这个舞台加 transform: scale(2.25)（1920×1080 HDMI）。
+     不给独立合成层的话，每次按键改一个字都要把整屏 1920×1080 重新栅格化：
+     实测「输入手机号」键盘每按一键 ~250–400ms；加 will-change 后 ~30–140ms。 */
+  will-change:transform;
 }
 
 /* 顶栏 */
@@ -265,8 +269,11 @@ body{display:flex;align-items:center;justify-content:center}
 
 /* 长按 logo 退出确认 */
 .brand{cursor:default;-webkit-user-select:none;user-select:none}
-.exitmask{position:absolute;inset:0;background:rgba(4,8,18,.78);z-index:30;
-  display:none;align-items:center;justify-content:center;backdrop-filter:blur(2px)}
+/* 注意：这里原来有 backdrop-filter:blur(2px)。
+   在 HDMI 1920×1080（整页 2.25 倍缩放、软件合成）下，全屏 backdrop blur 会让
+   「退房手机号 / 开门码」键盘每按一个键重绘一次 ~1.2 秒 —— 已移除，改用更实的底色。 */
+.exitmask{position:absolute;inset:0;background:rgba(4,8,18,.88);z-index:30;
+  display:none;align-items:center;justify-content:center}
 .exitmask.on{display:flex}
 .exitbox{background:linear-gradient(160deg,#16224a,#101a33);border:1px solid rgba(120,160,255,.25);
   border-radius:16px;padding:18px 22px;text-align:center;min-width:280px}
