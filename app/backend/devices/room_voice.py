@@ -271,21 +271,52 @@ class RoomVoice:
             return "放音乐"
         return "操作"
 
-    @staticmethod
-    def _split_compound(t):
+    # 连读（没有标点/连接词）的复合指令起点：关灯开风扇 / 开灯关风扇 / 关风扇关灯 / 关灯放音乐 …
+    _ACTION_START = re.compile(
+        r'(?:打开|关闭|关掉|关|开|停|停止|熄|灭了|放|播放|暂停|继续|送|要)'
+        r'(?:灯|灯光|照明|风扇|电扇|音乐|歌曲|歌|水|拖鞋|牙刷|牙膏|毛巾|浴巾|纸巾|'
+        r'充电器|被子|枕头|打扫|报修)'
+        r'|(?:来点|来首|来一首)(?:音乐|歌)')
+
+    @classmethod
+    def _split_compound(cls, t):
+        """复合指令拆分：按标点/连接词拆，再加一层「连读」拆分。
+
+        ASR 常把「关灯，开风扇」识别成没有停顿的「关灯开风扇」，
+        只剩一个分句时原来的逻辑会把「关灯开风扇」当成一整句，被 FAN_OFF_RE
+        （关…风扇）先命中 → 只动风扇、灯不动。这里在第二个动作起点处切开。
+        """
         parts = [x.strip(" ，,。;；") for x in
-                 re.split(r"[，,；;。]|然后|接着|再|并且|顺便|同时", t or "")]
-        return [p for p in parts if p]
+                 re.split(r"[，,；;。！!？?\s]+|然后|接着|再|并且|并|顺便|同时|以及|还有|和|跟",
+                          t or "")]
+        out = []
+        for p in parts:
+            if not p:
+                continue
+            idx = [m.start() for m in cls._ACTION_START.finditer(p)]
+            cuts = [0] + [i for i in idx if i > 0]
+            if len(cuts) > 1:
+                for a, b in zip(cuts, cuts[1:] + [len(p)]):
+                    seg = p[a:b].strip()
+                    if seg:
+                        out.append(seg)
+            else:
+                out.append(p)
+        return out
 
     def _compound(self, parts, room):
         """复合指令：逐条执行（_quiet 下不逐条播报/写历史），最后合并成一句。"""
         self._quiet = True
-        replies, actions, kinds = [], [], []
+        replies, actions, kinds, unsure = [], [], [], []
         ok = True
         try:
             for p in parts:
                 r = self.handle(p, room)
                 if r.get("kind") == "chat" and not r.get("reply"):
+                    # ASR 丢字后的残句（如「灯在开风扇」→「灯在」/「灯关风扇」→「灯」）：
+                    # 灯/风扇只剩名词、没有动词 → 不要静默吞掉，要回一句“没听清要开还是关”。
+                    if ("灯" in p) or ("风扇" in p) or ("电扇" in p):
+                        unsure.append("灯" if "灯" in p else "风扇")
                     continue
                 if r.get("reply"):
                     replies.append(r["reply"])
@@ -295,8 +326,15 @@ class RoomVoice:
                 ok = ok and bool(r.get("ok", True))
         finally:
             self._quiet = False
+        clarify = ""
+        if unsure:
+            clarify = "没听清%s要开还是关，请再说一遍" % "、".join(dict.fromkeys(unsure))
         if not replies:
+            if clarify:
+                return self._ret(clarify, "没听清", "语音", False)
             return {"reply": "", "action": None, "kind": "chat"}
+        if clarify:
+            replies.append(clarify)
         return self._ret("；".join(replies), "、".join(a for a in actions if a) or "复合指令",
                          kinds[0] if kinds else "复合", ok)
 
