@@ -304,7 +304,8 @@ class App:
             self.idcard_web = IdCardWebApi(self._on_idcard,
                                            idc.get("url", "http://127.0.0.1:7846"),
                                            idc.get("interval", 1.5),
-                                           timeout=float(idc.get("timeout", 15)), log=log)
+                                           timeout=float(idc.get("timeout", 15)), log=log,
+                                           on_absent=self._on_idcard_absent)
 
         rfc = CONF.get("rfid", {})
         self.rfid = None
@@ -546,18 +547,37 @@ class App:
                     log("[link] 开门联动异常: %s" % e)
         elif kind == "ALARM":
             log("[lock] 告警：%s" % value)
+    def _on_idcard_absent(self):
+        """读卡器这一轮没读到卡 → 记一笔，用来识别“卡刚放上来”（无卡→有卡）。"""
+        self._card_absent = True
+
     def _on_idcard(self, name, idno, extra=None):
         """读卡器回调：先记住证件照路径，再交给状态机。"""
-        if (self.ctrl.state or {}).get("step") != "ident":
-            # 不在「刷证」步骤（待机/人脸/完成页…）：不接管这张卡，也不留下证件照
-            # （2026-12-26：曾试过“最近读卡 20s 复用”提速，但换人时会把上一张卡冒用给下一位 → 撤回）
-            if extra and extra.get("photo_path"):
+        step = (self.ctrl.state or {}).get("step")
+        if step != "ident":
+            was_absent = bool(getattr(self, "_card_absent", False))
+            self._card_absent = False
+            if was_absent and step in ("idle", "done"):
+                # “提前启动”：待机时上一轮是「无卡」、这一轮读到卡 → 卡是刚放上来的。
+                # 直接自动开始入住并接受这张卡（不用先点开始入住、也不用等下一轮读卡）。
+                # 一直放在读卡器上的旧卡不会触发（必须 无卡→有卡 的边沿）。
+                log("[idcard] 检测到刚放入身份证 → 自动开始入住（放卡即启动）")
                 try:
-                    os.remove(extra["photo_path"])
-                except Exception:
-                    pass
-            log("[idcard] 当前非刷证步骤，忽略并已丢弃证件照")
-            return self.ctrl.snapshot()
+                    self.ctrl.start()
+                except Exception as e:
+                    log("[idcard] 自动开始入住失败: %s" % e)
+            else:
+                # 不在「刷证」步骤（待机/人脸/完成页…）且不是刚放卡：不接管，不留下证件照
+                if extra and extra.get("photo_path"):
+                    try:
+                        os.remove(extra["photo_path"])
+                    except Exception:
+                        pass
+                log("[idcard] 当前非刷证步骤，忽略并已丢弃证件照")
+                return self.ctrl.snapshot()
+        if (self.ctrl.state or {}).get("step") != "ident":
+            return self.ctrl.snapshot()      # 自动开始没成功（例如正在别的步骤）
+        self._card_absent = False
         if extra and extra.get("photo_path"):
             old = getattr(self.ctrl, "id_photo_path", None)
             if old and old != extra["photo_path"]:

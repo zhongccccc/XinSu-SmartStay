@@ -35,8 +35,9 @@ NATION_CODE = {
 
 class IdCardWebApi:
     def __init__(self, on_card, base="http://127.0.0.1:7846", interval=1.5,
-                 timeout=2.0, log=print):
+                 timeout=2.0, log=print, on_absent=None):
         self.on_card = on_card
+        self.on_absent = on_absent
         self.base = base.rstrip("/")
         self.interval = interval
         self.timeout = timeout
@@ -122,6 +123,12 @@ class IdCardWebApi:
         self.last_ok = time.time()
         card = self._parse(d)
         if not card:
+            # 这一轮没读到卡（读卡区空/读卡失败）→ 通知上层（用来识别“卡刚放上来”）
+            try:
+                if self.on_absent:
+                    self.on_absent()
+            except Exception:
+                pass
             return None
         # 时间窗去重：同一张卡 5 秒内不重复上报，之后允许再次触发
         # （一次入住读完卡后，下一位客人用同一张卡也要能用）
