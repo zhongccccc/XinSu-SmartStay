@@ -13,10 +13,10 @@ import threading
 import time
 
 
-_OFF = r'(关|关闭|关掉|停|停止|别|不要|灭了|熄)'
-_ON = r'(开|打开|开一下|开下|亮|启动)'
-_NOUN_FAN = r'(风扇|电扇|吹风)'
-_NOUN_LIGHT = r'(灯|灯光|照明)'
+_OFF = r'(关|关闭|关掉|关了|关上|关一下|关下|停|停止|别|不要|灭了|熄|熄灯)'
+_ON = r'(开|打开|开一下|开下|亮|启动|点亮)'
+_NOUN_FAN = r'(风扇|电扇|吹风|风)'
+_NOUN_LIGHT = r'(灯|灯光|照明|电灯|台灯|大灯|灯泡)'
 
 # 点歌：把动词后面的歌名抓出来
 SONG_REQ_RE = re.compile(
@@ -26,15 +26,15 @@ MUSIC_MOOD_RE = re.compile(r'(来|放|听|播).{0,3}(轻快|安静|放松|舒缓
                            r'|(轻快|安静|放松|舒缓)(的|一点|点儿)')
 MUSIC_PLAY_RE = re.compile(r'(播放|放|来|听|开).{0,4}(音乐|歌|曲子|轻音乐|钢琴曲)'
                             r'|(音乐|歌曲).{0,3}(放|播)|来点音乐|放首歌')
-MUSIC_STOP_RE = re.compile(r'(停止|关闭|关掉|别|不要).{0,4}(音乐|歌|播放|曲子)'
+MUSIC_STOP_RE = re.compile(r'(停止|关闭|关掉|关|别|不要).{0,4}(音乐|歌|播放|曲子)'
                            r'|(音乐|歌).{0,3}(停|关)')
 MUSIC_PAUSE_RE = re.compile(r'(暂停|停一下|先停)')
 MUSIC_RESUME_RE = re.compile(r'(继续|接着放|接着播|恢复播放)')
 MUSIC_NEXT_RE = re.compile(r'(下一首|换一首|换首歌|下首)')
 VOL_UP_RE = re.compile(r'(声音|音量|大声).{0,3}(大|高)|大点声|大声点|太小声')
-VOL_DOWN_RE = re.compile(r'(声音|音量).{0,3}(小|低)|小点声|小声点|太吵')
+VOL_DOWN_RE = re.compile(r'(声音|音量).{0,3}(小|低)|小点声|小声点')
 ENV_ALL_RE = re.compile(r'环境.{0,3}(怎么样|如何|情况|数据)|温湿度|房间状态')
-TEMP_RE = re.compile(r'(温度|多少度|几度|冷不冷|热不热|多少℃)')
+TEMP_RE = re.compile(r'(温度|室温|多少度|几度|冷不冷|热不热|多少℃)')
 HUM_RE = re.compile(r'(湿度|潮不潮|干不干|潮湿度)')
 LUX_RE = re.compile(r'(光照|光线|亮度|多亮|亮不亮|暗不暗|采光)')
 GAS_RE = re.compile(r'(燃气|煤气|空气|漏气|气体)')
@@ -42,13 +42,17 @@ PIR_RE = re.compile(r'(有没有人|有人吗|房间里有人|人体感应)')
 FAN_DOWN_RE = re.compile(r'(风|风扇).{0,3}(小|低|弱)|小点风|小一点|太吵了轻点')
 FAN_UP_RE = re.compile(r'(风|风扇).{0,3}(大|高|强)|大点风|大一点')
 FAN_OFF_RE = re.compile(_OFF + r'.{0,6}' + _NOUN_FAN + r'|' + _NOUN_FAN + r'.{0,6}' + _OFF
-                        + r'|别吹了|风太大|太吵了')
+                        + r'|别吹了|不吹了|不吹风|不用吹了|风太大|风太大了|太吵了')
 FAN_ON_RE = re.compile(_ON + r'.{0,6}' + _NOUN_FAN + r'|' + _NOUN_FAN + r'.{0,6}' + _ON
-                       + r'|吹点风|有点热')
+                       + r'|吹点风|来点风|来点凉风|来点风吧|有点热|热得不行|热得受不了|有点闷|闷热')
 LIGHT_OFF_RE = re.compile(_OFF + r'.{0,6}' + _NOUN_LIGHT + r'|' + _NOUN_LIGHT + r'.{0,6}' + _OFF
                           + r'|太亮|有点亮|好亮|刺眼|睡觉')
 LIGHT_ON_RE = re.compile(_ON + r'.{0,6}' + _NOUN_LIGHT + r'|' + _NOUN_LIGHT + r'.{0,6}' + _ON
-                         + r'|太暗|有点暗|好暗|看不见')
+                         + r'|太暗|有点暗|好暗|看不见|亮一点|亮一些|亮些|开亮|再亮一点|太黑|有点黑|好黑|很黑')
+# 风扇档位（低/中/高）
+FAN_GEAR_LOW_RE = re.compile(r'(风扇|风).{0,4}(低档|低风|一档|1档|低速)|(?:开到|调到)低档')
+FAN_GEAR_MID_RE = re.compile(r'(风扇|风).{0,4}(中档|二档|2档|中速)|(?:开到|调到)中档')
+FAN_GEAR_HIGH_RE = re.compile(r'(风扇|风).{0,4}(高档|强档|三档|3档|高速)|(?:开到|调到)高档')
 
 
 # 否定句：不要关灯 / 不用送水了 / 别开风扇 …（命中后不执行任何动作）
@@ -162,12 +166,12 @@ class RoomVoice:
 
     # ---------- 场景模式（灯 / 风扇 / 音乐 一键联动） ----------
     SCENE_DEFS = {
-        "welcome": ("回房模式", ("回房模式", "回房", "欢迎模式", "迎宾模式")),
-        "read": ("阅读模式", ("阅读模式", "看书模式", "阅读")),
-        "movie": ("观影模式", ("观影模式", "观影", "影院模式", "看电影")),
-        "sleep": ("睡眠模式", ("睡眠模式", "睡觉模式", "晚安模式", "睡眠", "晚安")),
-        "night": ("起夜模式", ("起夜模式", "夜灯模式", "起夜", "夜灯")),
-        "eco": ("节能模式", ("节能模式", "离房模式", "离家模式", "节能")),
+        "welcome": ("回房模式", ("回房模式", "回房", "欢迎模式", "迎宾模式", "回家模式", "回家", "迎宾")),
+        "read": ("阅读模式", ("阅读模式", "看书模式", "阅读", "看书", "读书")),
+        "movie": ("观影模式", ("观影模式", "观影", "影院模式", "影院", "看电影", "电影模式")),
+        "sleep": ("睡眠模式", ("睡眠模式", "睡觉模式", "晚安模式", "睡眠", "晚安", "睡觉", "入睡了", "要睡了")),
+        "night": ("起夜模式", ("起夜模式", "夜灯模式", "起夜", "夜灯", "小夜灯", "起夜灯")),
+        "eco": ("节能模式", ("节能模式", "离房模式", "离家模式", "节能", "省电模式", "省电")),
     }
 
     def detect_scene(self, text):
@@ -298,6 +302,11 @@ class RoomVoice:
         r'充电器|被子|枕头|打扫|报修)'
         r'|(?:来点|来首|来一首)(?:音乐|歌)')
 
+    # 2026-12-26：动作词前面若是“礼貌/请求/否定”前缀（可以/能不能/帮我/不要/别…），不算分隔点
+    _FILLER_PREFIX = re.compile(
+        r'^(?:请问|请|麻烦|帮我|帮忙|可以|能不能|能|能否|可不可以|能不能帮我|能帮我|我想|我要|'
+        r'不要|别|不用|甭|就|再|先|把|给我|一下|吗|吧|呢|了)+$')
+
     @classmethod
     def _split_compound(cls, t):
         """复合指令拆分：按标点/连接词拆，再加一层「连读」拆分。
@@ -314,7 +323,7 @@ class RoomVoice:
             if not p:
                 continue
             idx = [m.start() for m in cls._ACTION_START.finditer(p)]
-            cuts = [0] + [i for i in idx if i > 0]
+            cuts = [0] + [i for i in idx if i > 0 and not cls._FILLER_PREFIX.match(p[:i])]
             if len(cuts) > 1:
                 for a, b in zip(cuts, cuts[1:] + [len(p)]):
                     seg = p[a:b].strip()
@@ -374,8 +383,34 @@ class RoomVoice:
         except Exception:
             pass
         # 1) 否定句：不要关灯 / 不用送水了 → 不动作，回一句
-        if NEG_RE.search(t0):
+        #    （但「不要放音乐 / 别放歌了」是要求停音乐 → 不当作否定句，落下去停音乐）
+        if NEG_RE.search(t0) and not MUSIC_STOP_RE.search(t0):
             return self._ret("好的，不%s" % self._neg_what(t0), "否定指令", "对话", True)
+
+        # 1.5) 灯 + 风扇 一起（“把灯和风扇都关掉 / 都打开”）
+        if ("灯" in t0) and ("风扇" in t0 or "电扇" in t0) and any(k in t0 for k in ("都", "全", "一起")):
+            _off = bool(re.search(r'(关|关掉|关闭|停|熄|不要|别)', t0))
+            _on = bool(re.search(r'(打开|开|亮|启动|点亮)', t0))
+            if _off and not _on:
+                ok = True
+                try:
+                    if self.home is not None:
+                        ok = bool(self.home.light(False)) and ok
+                        ok = bool(self.home.fan(0)) and ok
+                except Exception:
+                    ok = False
+                return self._ret("好的，灯和风扇都关了" if ok else "指令已发出，如果没关掉请再说一次",
+                                 "全关", "灯光", ok)
+            if _on and not _off:
+                ok = True
+                try:
+                    if self.home is not None:
+                        ok = bool(self.home.light(True)) and ok
+                        ok = bool(self.home.fan(FAN_ON_DUTY)) and ok
+                except Exception:
+                    ok = False
+                return self._ret("好的，灯和风扇都打开了" if ok else "指令已发出，如果没打开请再说一次",
+                                 "全开", "灯光", ok)
         # 2) 复合指令：关灯，再打开风扇
         parts = self._split_compound(t0)
         if len(parts) > 1:
@@ -399,6 +434,15 @@ class RoomVoice:
             return {"reply": "", "action": None, "kind": "empty"}
         room = room or "8801"
         _q = self._is_question(t)      # 问句：不触发 灯/风扇/送物/报修 这类“动作”
+        # 2026-12-26：请求式问句（“能帮我开灯吗 / 可以关灯吗 / 灯太亮能不能关一下 / 能不能送水”）是要求动作
+        if _q and re.search(r'(帮我|帮忙|麻烦|请|能不能|可以|能否|可不可以|能)', t):
+            _dev = any(rx.search(t) for rx in (LIGHT_ON_RE, LIGHT_OFF_RE, FAN_ON_RE, FAN_OFF_RE,
+                                               MUSIC_PLAY_RE, MUSIC_STOP_RE, MUSIC_PAUSE_RE,
+                                               MUSIC_RESUME_RE, MUSIC_NEXT_RE)) \
+                or bool(re.search(r'(送|拿|来|要|打扫|清洁|报修|收拾).{0,6}'
+                                  r'(水|拖鞋|牙刷|牙膏|毛巾|浴巾|被子|枕头|纸巾|充电器|房间)', t))
+            if _dev:
+                _q = False
 
         # 2026-12-26：退房成功 → 语音服务权限结束（设备控制也停用）
         if not _q and self.ctrl is not None and not self._bound_room():
@@ -409,6 +453,16 @@ class RoomVoice:
             if _dev:
                 return self._ret("已退房／未入住：房间设备已停用，请先办理入住",
                                  "设备未授权", "设备", False)
+
+        # --- 时间 / 日期（“现在几点 / 今天星期几”；带早餐/退房/供应等词的不抢答）---
+        if not re.search(r'(早餐|退房|供应|开门|营业|开始|结束|出发|集合|吃饭)', t):
+            if re.search(r'(现在几点|几点了|几点钟|几点啊|现在什么时间|什么时间了|现在时间|当前时间)', t):
+                lt = time.localtime()
+                return self._ret("现在 %d 点 %02d 分" % (lt.tm_hour, lt.tm_min), "查时间", "时间", True)
+            if re.search(r'(星期几|周几|今天几号|今天.*日期|几月几号|今天几月|今天的日期)', t):
+                lt = time.localtime()
+                return self._ret("今天是 %d 月 %d 日，星期%s" % (
+                    lt.tm_mon, lt.tm_mday, "一二三四五六日"[lt.tm_wday]), "查日期", "时间", True)
 
         # --- 音乐 ---
         if self.music is not None:
@@ -436,8 +490,9 @@ class RoomVoice:
             m = SONG_REQ_RE.search(t)
             if m:
                 want = m.group(1).strip(' 　的了吧啊呀')
-                # 过滤泛化说法（"点音乐""想听歌"）
+                # 过滤泛化说法（"点音乐""想听歌""放首轻音乐"→不该当歌名）
                 if want and want not in ('音乐', '歌', '歌曲', '曲子', '歌儿') \
+                        and ('音乐' not in want) and not want.endswith(('歌', '曲', '歌儿')) \
                         and not MUSIC_PLAY_RE.fullmatch(want or ''):
                     ok, name = self.music.play_song(want)
                     if ok:
@@ -528,6 +583,12 @@ class RoomVoice:
             ok = self.home.fan(0) if self.home else False
             return self._ret("好的，风扇关了" if ok else "指令已发出，如果没停请再说一次",
                              "关风扇", "风扇", ok)
+        if not _q and self.home is not None and (
+                FAN_GEAR_LOW_RE.search(t) or FAN_GEAR_MID_RE.search(t) or FAN_GEAR_HIGH_RE.search(t)):
+            gear = 30 if FAN_GEAR_LOW_RE.search(t) else (90 if FAN_GEAR_HIGH_RE.search(t) else 60)
+            ok = self.home.fan(gear)
+            return self._ret("风扇调到 %d 档" % gear if ok else "指令已发出，如果没变请再说一次",
+                             "调风量", "风扇", ok)
         if not _q and self.home is not None and (FAN_DOWN_RE.search(t) or FAN_UP_RE.search(t)):
             cur = int(self.home.data.get("fan") or 0)
             if cur <= 0:
@@ -540,7 +601,8 @@ class RoomVoice:
             ok = self.home.fan(duty)
             return self._ret("风量调到 %d 档" % duty if ok else "指令已发出，如果没变请再说一次",
                              "调风量", "风扇", ok)
-        if not _q and any(k in t for k in ("有点热", "好热", "太热", "很热", "热死")):
+        if not _q and any(k in t for k in ("有点热", "好热", "太热", "很热", "热死",
+                                           "热得不行", "热得受不了", "有点闷", "闷热")):
             # 「有点热」：结合当前温度与风扇状态决定档位
             dt = (self.home.data or {}) if self.home is not None else {}
             temp = dt.get("temp")
@@ -595,7 +657,7 @@ class RoomVoice:
                     return self._ret(reply, action, "服务", True, wid)
 
         # --- 打扫 / 报修 ---
-        if not _q and any(k in t for k in ("打扫", "清洁", "收拾房间")):
+        if not _q and any(k in t for k in ("打扫", "清洁", "收拾房间", "收拾一下", "搞卫生", "整理房间")):
             if self.ctrl is not None and not self._bound_room():
                 return self._ret("当前没有在住订单，客房服务暂不可用，请先办理入住",
                                  "服务未授权", "服务", False)
@@ -606,7 +668,7 @@ class RoomVoice:
             except Exception:
                 pass
             return self._ret("好的，已经安排保洁过去", "打扫", "服务", True, wid)
-        if not _q and any(k in t for k in ("报修", "坏了", "不工作", "没反应")):
+        if not _q and any(k in t for k in ("报修", "坏了", "不工作", "没反应", "故障", "叫人来修", "需要维修", "维修")):
             if self.ctrl is not None and not self._bound_room():
                 return self._ret("当前没有在住订单，客房服务暂不可用，请先办理入住",
                                  "服务未授权", "服务", False)
@@ -617,6 +679,15 @@ class RoomVoice:
             except Exception:
                 pass
             return self._ret("好的，已经报修，维修人员会尽快上门", "报修", "服务", True, wid)
+
+        # --- 寒暄（你好/谢谢/你是谁…）直接回，不走大模型 ---
+        try:
+            if self.ctrl is not None:
+                _sm = self.ctrl._small_talk(t)
+                if _sm:
+                    return self._ret(_sm, "寒暄", "对话", True)
+        except Exception:
+            pass
 
         # --- 其它：交给前台/大模型 ---
         return {"reply": "", "action": None, "kind": "chat"}
