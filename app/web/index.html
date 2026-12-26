@@ -382,6 +382,28 @@
     </div>
     <div class="osk-keys" id="oskKeys"></div>
   </div>
+  <!-- 内部测试面板（三击底栏「身份证」/「摄像头」进入） -->
+  <div class="testpanel" id="testPanel">
+    <div class="tp-head">
+      <b>内部测试 · 身份证 / 人脸</b>
+      <span id="tpStatus"></span>
+      <button id="tpClose">关闭</button>
+    </div>
+    <div class="tp-body">
+      <div class="tp-col">
+        <div class="tp-title">身份证读卡</div>
+        <div class="tp-card" id="tpCard">把身份证放到读卡区…</div>
+        <img id="tpCardImg" alt="">
+      </div>
+      <div class="tp-col">
+        <div class="tp-title">人脸比对</div>
+        <img id="tpCam" alt="">
+        <button id="tpFaceBtn">开始人脸比对</button>
+        <div class="tp-res" id="tpFaceRes">—</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 设备状态栏 -->
   <footer class="devbar" id="devbar"></footer>
 </div>

@@ -97,6 +97,11 @@ function render(state) {
   window.__LAST_STATE = state;
   const step = state.step;
   showStep(step);
+  /* 2026-12-26：进入手机号步骤先清掉上一次的手机号（显示 + 键盘值都清），避免上次号码残留 */
+  if (step === 'phone' && LAST_STEP !== 'phone') {
+    try { PHONE_BUF = ''; } catch (_) {}
+    try { if (typeof OSK !== 'undefined') OSK.close(); } catch (_) {}
+  }
   if ($('#hotelSub')) $('#hotelSub').textContent = state.hotel_sub || '深圳湾科技园店';
 
   if (step === 'room') renderRooms(state);
@@ -173,15 +178,6 @@ function render(state) {
       const kp0 = document.getElementById('kbdPanel');
       if (kp0) kp0.classList.remove('on');
     }
-  }
-  // 进入手机号步骤时清空上一次的输入
-  if (step === 'phone') {
-    setTimeout(() => {
-      try { openPhoneOSK(); } catch (e) { try { toast('键盘异常: ' + e.message); } catch (_) {} }
-    }, 80);
-  }
-  if (step === 'phone' && LAST_STEP !== 'phone') {
-    try { PHONE_BUF = ''; } catch (_) {}
   }
   LAST_STEP = step;
 }
@@ -1733,4 +1729,105 @@ if (/[?&]cosheet=1/.test(location.search)) {
         ((t.dataset && (t.dataset.k || t.dataset.p || t.dataset.room || '')) || '?') + '@' + ((STATE && STATE.step) || ''));
     }));
   }, true);
+})();
+
+
+/* ---------- 内部测试：三击底部状态栏的「身份证」或「摄像头」 → 身份证/人脸测试面板 ---------- */
+(function bindTestMode() {
+  let taps = 0, tapTimer = null, pollT = null;
+  const $id = (x) => document.getElementById(x);
+
+  function paint(t) {
+    t = t || {};
+    const st = $id('tpStatus');
+    if (st) st.textContent = t.active ? ('测试中 · 摄像头' + (t.camera_ok ? '已就绪' : '未就绪')) : '';
+    const card = t.card || null;
+    const cEl = $id('tpCard');
+    const cImg = $id('tpCardImg');
+    if (card) {
+      cEl.textContent = card.name + '  ' + card.idno + '  ·  ' +
+        new Date(card.ts * 1000).toTimeString().slice(0, 8);
+      if (card.photo && cImg.dataset.ts !== String(card.ts)) {
+        cImg.src = card.photo; cImg.dataset.ts = String(card.ts);
+      }
+    } else if (cEl) {
+      cEl.textContent = '把身份证放到读卡区…（可反复换卡）';
+    }
+    const fr = t.face;
+    if (fr) {
+      $id('tpFaceRes').textContent = '判定 ' + (fr.decision || '—') +
+        ' · 相似度 ' + Number(fr.score || 0).toFixed(3) +
+        ' · 有效帧 ' + (fr.valid || 0) + '/' + (fr.frames || 0) +
+        ' · 耗时 ' + (fr.ms || 0) + 'ms · ' + (fr.reason || '');
+    }
+  }
+
+  async function pollTest() {
+    try {
+      const r = await fetch('/api/test/state', { cache: 'no-store' });
+      paint(await r.json());
+    } catch (_) {}
+  }
+
+  async function openTest() {
+    const p = $id('testPanel'); if (!p) return;
+    p.classList.add('on');
+    try {
+      await fetch('/api/test/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'both' }) });
+    } catch (_) {}
+    const cam = $id('tpCam');
+    cam.src = '/api/camera/stream?t=' + Date.now();
+    $id('tpCard').textContent = '把身份证放到读卡区…（可反复换卡）';
+    $id('tpFaceRes').textContent = '—';
+    const im = $id('tpCardImg'); im.removeAttribute('src'); im.dataset.ts = '';
+    if (pollT) clearInterval(pollT);
+    pollT = setInterval(pollTest, 700);
+    pollTest();
+  }
+
+  async function closeTest() {
+    const p = $id('testPanel'); if (!p) return;
+    p.classList.remove('on');
+    if (pollT) { clearInterval(pollT); pollT = null; }
+    const cam = $id('tpCam'); if (cam) cam.removeAttribute('src');
+    try {
+      await fetch('/api/test/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    } catch (_) {}
+  }
+
+  /* 三击底栏里的「身份证」或「摄像头」（device 状态项）→ 打开内部测试面板 */
+  document.addEventListener('pointerdown', (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest('.dev') : null;
+    if (!el) return;
+    const txt = (el.textContent || '');
+    if (txt.indexOf('身份证') < 0 && txt.indexOf('摄像头') < 0) return;
+    taps += 1;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => { taps = 0; }, 1500);
+    if (taps >= 3) {
+      taps = 0;
+      clearTimeout(tapTimer);
+      openTest();
+    }
+  });
+
+  const c = $id('tpClose'); if (c) c.onclick = () => closeTest();
+  const fb = $id('tpFaceBtn');
+  if (fb) fb.onclick = async () => {
+    fb.disabled = true; fb.textContent = '比对中…';
+    try {
+      const r = await fetch('/api/test/face', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ frames: 3 }) });
+      const d = await r.json();
+      const res = (d && d.result) || {};
+      $id('tpFaceRes').textContent = '判定 ' + (res.decision || '—') +
+        ' · 相似度 ' + Number(res.score || 0).toFixed(3) +
+        ' · 有效帧 ' + (res.valid || 0) + '/' + (res.frames || 0) +
+        ' · 耗时 ' + (res.ms || 0) + 'ms · ' + (res.reason || '');
+    } catch (_) {
+      $id('tpFaceRes').textContent = '比对请求失败';
+    }
+    fb.disabled = false; fb.textContent = '开始人脸比对';
+  };
 })();

@@ -528,8 +528,41 @@ class App:
         """读卡器这一轮没读到卡 → 记一笔，用来识别“卡刚放上来”（无卡→有卡）。"""
         self._card_absent = True
 
+    def _test_state(self):
+        t = getattr(self, "_test", None) or {}
+        try:
+            cam_ok = bool((self.camera.info() or {}).get("ok"))
+        except Exception:
+            cam_ok = False
+        return {"active": bool(t.get("active")), "kind": t.get("kind", ""),
+                "card": t.get("card"), "face": t.get("face"),
+                "card_ts": t.get("card_ts", 0), "face_ts": t.get("face_ts", 0),
+                "camera_ok": cam_ok}
+
     def _on_idcard(self, name, idno, extra=None):
         """读卡器回调：先记住证件照路径，再交给状态机。"""
+        _t = getattr(self, "_test", None)
+        if _t and _t.get("active"):
+            # 内部测试（三击底栏进入）：只记录读卡结果，不动入住状态机
+            try:
+                import base64 as _b64
+                _path = (extra or {}).get("photo_path")
+                _b64s = ""
+                if _path and os.path.exists(_path):
+                    with open(_path, "rb") as _f:
+                        _b64s = "data:image/jpeg;base64," + _b64.b64encode(_f.read()).decode()
+                    try:
+                        self.ctrl.id_photo_path = _path   # 人脸测试拿它当对照证件照
+                    except Exception:
+                        pass
+                _t["card"] = {"name": name,
+                              "idno": (idno[:6] + "********" + idno[-4:]) if len(idno or "") > 10 else idno,
+                              "photo": _b64s, "ts": time.time()}
+                _t["card_ts"] = time.time()
+                log("[test] 身份证读卡：%s %s" % (name, _t["card"]["idno"]))
+            except Exception as e:
+                log("[test] 读卡记录失败: %s" % e)
+            return self.ctrl.snapshot()
         step = (self.ctrl.state or {}).get("step")
         if step != "ident":
             was_absent = bool(getattr(self, "_card_absent", False))
@@ -817,6 +850,8 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/photos/"):
                 return self._static(p[len("/photos/"):],
                                     os.path.join(os.environ.get("ZHIKONG_HOME", "/opt/zhikong"), "data", "photos"))
+            if p == "/api/test/state":
+                return self._json(APP._test_state())
             if p == "/api/state":
                 return self._json(APP.ctrl.snapshot())
             if p == "/api/devices":
@@ -935,6 +970,34 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/idcard/inject":
                 ok = APP.idcard.inject(self._body())
                 return self._json({"ok": ok})
+            if p == "/api/test/start":
+                d = self._body()
+                kind = str(d.get("kind") or "both")
+                APP._test = {"active": True, "kind": kind, "card": None, "face": None,
+                             "ts": time.time(), "card_ts": 0, "face_ts": 0}
+                try:
+                    APP.camera.resume()      # 人脸测试要看实时画面
+                except Exception as e:
+                    log("[test] camera resume: %s" % e)
+                log("[test] 进入内部测试（%s）" % kind)
+                return self._json({"ok": True, "test": APP._test_state()})
+            if p == "/api/test/stop":
+                APP._test = {"active": False}
+                try:
+                    if (APP.ctrl.state or {}).get("step") != "face":
+                        APP.camera.pause()
+                except Exception:
+                    pass
+                log("[test] 退出内部测试")
+                return self._json({"ok": True})
+            if p == "/api/test/face":
+                res = APP.verify_face({"frames": 3})
+                out = {k: v for k, v in (res or {}).items() if k != "photo_path"}
+                t = getattr(APP, "_test", None)
+                if t and t.get("active"):
+                    t["face"] = out
+                    t["face_ts"] = time.time()
+                return self._json({"ok": bool(out.get("ok")), "result": out})
             if p == "/api/face":
                 return self._json(self._face())
             if p == "/api/face/review":
