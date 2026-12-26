@@ -54,9 +54,10 @@ class Audio:
         # 必须切到这个用户才能连上 /run/user/1000/pipewire-0。
         self.run_uid = os.environ.get("ZHIKONG_AUDIO_UID", "1000")
         self.arecord = _which("arecord")
-        self.espeak = _which("espeak-ng") or _which("espeak")
         self.ffmpeg = _which("ffmpeg")
-        # edge-tts：在线中文语音合成（自然度高），失败退回 espeak
+        # edge-tts：在线中文语音合成（自然度高）。
+        # 2026-12-26：删掉 espeak 兜底 —— espeak-ng 的 cmn 是把拼音读成英文音
+        # （ASR 都听不出中文），“音响偶尔说非中文”就是它。合成失败宁可不播。
         try:
             import edge_tts  # noqa: F401
             self.edge_tts = True
@@ -284,8 +285,8 @@ class Audio:
     def _net_ready(self, ttl=25.0):
         """公网可用性快检（缓存 ttl 秒）。
 
-        断网时 edge-tts 会卡在连接/重试上（3 次 × 超时）→ 语音回复要等很久才 espeak。
-        先 1.2s TCP 探测一次：不可达就跳过 edge-tts，直接本地 espeak（控制/开门照常）。
+        断网时 edge-tts 会卡在连接/重试上（3 次 × 超时）。
+        先 1.2s TCP 探测一次：不可达就跳过 edge-tts（合成失败 → 本条不播，不再降级 espeak）。
         """
         import socket
         now = time.time()
@@ -304,7 +305,7 @@ class Audio:
         self._net_ok = ok
         self._net_ts = now
         if not ok:
-            self.log("[audio] 公网不可达：跳过 edge-tts，直接本地 espeak")
+            self.log("[audio] 公网不可达：跳过 edge-tts（本条不播，不走 espeak）")
         return ok
 
     def net_status(self):
@@ -344,7 +345,8 @@ class Audio:
     def synth(self, text, force=False):
         """合成语音；已有缓存直接复用。
 
-        优先 edge-tts（在线，中文自然；同进程 API，缓存 mp3），失败再 espeak 兜底。
+        只用 edge-tts（在线中文；同进程 API，缓存 mp3）。失败/断网 → 返回 None（本条不播）。
+        固定话术有 mp3 缓存，离线也照常播。
         """
         base = self.wav_path(text)[:-4]
         if not force:
@@ -367,42 +369,17 @@ class Audio:
                         self.log("[audio] 写 mp3 缓存失败: %s" % str(e)[:80])
                         break
                 if getattr(self, "_edge_hang", False):
-                    break            # 超时了就别再重试，直接 espeak 兜底
+                    break            # 超时了就别再重试
                 time.sleep(0.6)
             self.log("[audio] edge-tts 3 次都失败: %s" % text[:20])
             # 连续失败 → 25s 内不再重试 edge（避免每条语音都卡住）
             self._net_ok = False
             self._net_ts = time.time()
 
-        # ---- 2) espeak 兜底（离线，音质差）----
-        path = base + ".wav"
-        if not self.ffmpeg:
-            self.log("[audio] 缺少 ffmpeg，无法合成")
-            return None
-        # 不能写进 md5 缓存 path：否则 edge-tts 偶发失败一次，这句就永远缓存成 espeak 的坏音。
-        # 写临时文件、不缓存，下次还会再试 edge-tts。
-        if not self.espeak:
-            return None
-        import tempfile as _tf2
-        raw = path + ".raw"
-        fb = os.path.join(_tf2.gettempdir(), "tts_fb_" + os.path.basename(path))
-        try:
-            subprocess.run([self.espeak, "-v", "cmn", "-s", "150", "-p", "55",
-                            "-w", raw, text], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-        except Exception as e:
-            self.log("[audio] tts failed: %s" % e)
-            return None
-        try:
-            subprocess.run([self.ffmpeg, "-loglevel", "error", "-y", "-i", raw,
-                            "-ar", "48000", "-ac", "1", fb], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-            os.remove(raw)
-            self.log("[audio] edge-tts 失败，降级 espeak（不缓存）: %s" % text[:18])
-            return fb if os.path.exists(fb) else None
-        except Exception as e:
-            self.log("[audio] resample failed: %s" % e)
-            return raw if os.path.exists(raw) else None
+        # ---- 2) 不再用 espeak 兜底：espeak-ng 的 cmn 实际是英文音读拼音（“不是中文”）----
+        # 断网/超时时本条不播报（保持中文）；固定话术有 mp3 缓存，离线仍可播。
+        self.log("[audio] 合成失败（断网/超时），本条不播报: %s" % text[:18])
+        return None
 
     def say(self, text, priority=False, sink=None):
         """sink=None 时走 kiosk 音响（一体机）；客房语音传 room_sink。"""
@@ -495,5 +472,5 @@ class Audio:
                         cards.append(line)
         except Exception:
             pass
-        return {"ok": bool(cards), "cards": cards, "tts": bool(self.espeak),
+        return {"ok": bool(cards), "cards": cards, "tts": bool(self.edge_tts),
                 "alsa": CARD, "player": ("pw-play" if self.pwplay else "aplay")}

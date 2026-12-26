@@ -110,8 +110,6 @@ function render(state) {
   if (step === 'stay') renderStay(state);
   if (step === 'phone') renderPhone(state);
   if (step === 'done' && window.__startDoneCountdown) window.__startDoneCountdown(120);
-  const cs = document.querySelector('.call-staff');
-  if (cs) cs.style.display = (step === 'idle') ? '' : 'none';
   if (step === 'pay') { $('#payAmount').textContent = state.price || state.total || 0; }
   if (step === 'pending') {
     // 待处理：门锁未确认（lock）或 退房时门锁撤销失败（revoke）
@@ -729,16 +727,6 @@ $('#btnFace').onclick = async () => {
 };
 
 function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
-
-/* ---------- 呼叫前台 ---------- */
-(function bindCallStaff() {
-  const b = document.getElementById('btnCallStaff');
-  if (!b) return;
-  b.onclick = async () => {
-    try { await api('/api/call-staff', {}); } catch (_) {}
-    toast('已呼叫前台，请稍候');
-  };
-})();
 
 /* ---------- 完成页开门码倒计时 ---------- */
 (function bindDoneCountdown() {

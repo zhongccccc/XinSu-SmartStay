@@ -923,6 +923,14 @@ class Controller:
             if not reply:
                 reply = "这个我暂时答不上来，您可以直接问我：早餐在哪、几点退房、健身房在哪、或者让我开灯、送水"
                 action = "unknown"
+        # 2026-12-26：兜底 —— 绝不让“非中文”的回复被播报（大模型偶尔冒英文）
+        try:
+            import re as _re_zh
+            if reply and not _re_zh.search(r"[\u4e00-\u9fff]", str(reply)):
+                log("[voice] 非中文回复已拦截: %s" % str(reply)[:60])
+                reply = "抱歉，我没太听清，您能再说一遍吗？"
+        except Exception:
+            pass
         self._say(reply, sink=sink)
         self.db.audit("voice", {"text": text, "reply": reply})
         # 带唯一 id：HTTP 返回和 SSE 推送是同一条消息，前端按 id 去重，

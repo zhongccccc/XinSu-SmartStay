@@ -1073,17 +1073,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(dict(snap, ok=False,
                                            msg="门锁凭证撤销失败，已转前台处理"))
                 return self._json(dict(snap or {}, ok=True))
-            if p == "/api/call-staff":
-                # 呼叫前台（一体机按钮；不走已删除的语音服务）
-                try:
-                    room = ((APP.ctrl.state.get("room") or {}).get("no")
-                            or getattr(APP.ctrl, "_last_room", None) or "大堂")
-                    wid = APP.db.create_workorder(room, "呼叫前台：客人需要工作人员协助", "service")
-                    APP.db.audit("call_staff", {"room": room, "wid": wid})
-                    APP.ctrl._say("已呼叫前台，请稍候")
-                    return self._json({"ok": True, "wid": wid})
-                except Exception as e:
-                    return self._json({"ok": False, "msg": str(e)})
             if p == "/api/back":
                 APP.audio.flush()
                 try:

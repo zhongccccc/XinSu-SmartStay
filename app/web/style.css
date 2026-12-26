@@ -278,7 +278,6 @@ body{display:flex;align-items:center;justify-content:center}
   display:none;align-items:center;justify-content:center}
 body:has(.exitmask.on) .topbar,
 body:has(.exitmask.on) .devbar,
-body:has(.exitmask.on) .call-staff{visibility:hidden}
 .exitmask.on{display:flex}
 .exitbox{background:linear-gradient(160deg,#16224a,#101a33);border:1px solid rgba(120,160,255,.25);
   border-radius:16px;padding:18px 22px;text-align:center;min-width:280px}
@@ -351,13 +350,6 @@ body:has(.exitmask.on) .call-staff{visibility:hidden}
 
 /* 房卡跳过 */
 .skip-card{margin-top:14px;font-size:12px;padding:8px 16px;border-radius:10px}
-
-/* 呼叫前台 */
-.call-staff{position:absolute;right:16px;bottom:40px;z-index:30;
-  padding:9px 16px;border-radius:12px;font-size:13px;cursor:pointer;
-  background:linear-gradient(135deg,rgba(255,150,90,.9),rgba(255,90,110,.9));
-  color:#2a0508;border:0;font-weight:700}
-.call-staff:active{transform:scale(.96)}
 
 
 /* 调试/前台功能默认隐藏，?staff=1 时显示 */
@@ -526,7 +518,6 @@ body.admin .admin-badge{
 /* 键盘打开时：页面内容上移，语音面板抬到键盘之上 */
 .osk-open #scr-phone .step-body{align-items:flex-start;padding-top:2px}
 .osk-open #serviceSheet.on{bottom:236px;height:300px}
-.osk-open .call-staff{visibility:hidden}
 
 /* 流式输出：正在逐字生成时显示光标 */
 .msg.streaming::after{content:'▍';opacity:.75;animation:blink 1s steps(2) infinite}
