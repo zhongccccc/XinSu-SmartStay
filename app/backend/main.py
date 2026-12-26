@@ -374,9 +374,24 @@ class App:
         except Exception:
             pass
 
+    def _link_order(self):
+        """联动用的「当前在住订单」：优先最近下发门锁的那间（_last_room），否则最新在住单。"""
+        try:
+            orders = self.db.inhouse_orders()
+        except Exception:
+            orders = []
+        if not orders:
+            return None
+        last = getattr(self.ctrl, "_last_room", None) if self.ctrl is not None else None
+        if last:
+            for o in orders:
+                if str(o.get("room")) == str(last):
+                    return o
+        return orders[0]
+
     def _on_door_open(self):
-        """首次开门联动：入住后第一次开门 → 光照暗就自动亮灯。"""
-        order = self._first_inhouse()
+        """首次开门联动：入住后第一次开门 → 光照暗就自动亮灯（每次入住一次）。"""
+        order = self._link_order()
         if not order:
             return
         oid = order.get("id")
@@ -387,10 +402,17 @@ class App:
             lux = data.get("lux")
         except Exception:
             lux = None
-        self._door_linked_order = oid
         if lux is None:
+            # 读不到光照：不标记，下次开门再试
+            self.db.audit("linkage", {"kind": "first_door_skip", "order_id": oid,
+                                      "room": order.get("room"), "reason": "no-lux"})
             return
-        if float(lux) < 40:              # 光照暗 → 开灯
+        self._door_linked_order = oid
+        try:
+            thr = float((CONF.get("linkage") or {}).get("lux_on_threshold", 40))
+        except Exception:
+            thr = 40.0
+        if float(lux) < thr:              # 光照暗 → 开灯
             ok = False
             try:
                 ok = bool(self.home.light(True))
@@ -398,18 +420,20 @@ class App:
                 ok = False
             msg = ("检测到您回房，光线较暗（%d lx），已为您开灯" % int(lux)) if ok else \
                   ("检测到您回房，光线较暗（%d lx），开灯没成功，请手动开灯或告诉我" % int(lux))
-            self.db.audit("linkage", {"kind": "first_door", "room": order["room"],
-                                      "lux": lux, "light": ok})
+            self.db.audit("linkage", {"kind": "first_door", "order_id": oid,
+                                      "room": order.get("room"), "lux": lux,
+                                      "threshold": thr, "light": ok})
             self._link_note("开门联动 · 首次回房", msg, "回房联动")
         else:
             msg = "检测到您回房，光线充足（%d lx），不用开灯" % int(lux)
-            self.db.audit("linkage", {"kind": "first_door", "room": order["room"],
-                                      "lux": lux, "light": None})
+            self.db.audit("linkage", {"kind": "first_door", "order_id": oid,
+                                      "room": order.get("room"), "lux": lux,
+                                      "threshold": thr, "light": None})
             self._link_note("开门联动 · 首次回房", msg, "回房联动")
 
     def _on_pir_enter(self):
         """住客进入联动：室温偏高且风扇没开 → 给一次风扇建议（每次入住一次）。"""
-        order = self._first_inhouse()
+        order = self._link_order()
         if not order:
             return
         oid = order.get("id")
@@ -419,15 +443,21 @@ class App:
             data = self.home.data or {}
             temp = data.get("temp")
             fan = int(data.get("fan") or 0)
+            hum = data.get("hum")
         except Exception:
             return
         if temp is None:
             return
-        if float(temp) >= 27.0 and fan <= 0:
+        try:
+            thr = float((CONF.get("linkage") or {}).get("temp_advice_threshold", 26.0))
+        except Exception:
+            thr = 26.0
+        if float(temp) >= thr and fan <= 0:
             self._advised_order = oid
             msg = "室温 %.1f 度，有点热。说一句「有点热」，我帮您开风扇。" % float(temp)
-            self.db.audit("linkage", {"kind": "enter_temp", "room": order["room"],
-                                      "temp": float(temp), "fan": fan})
+            self.db.audit("linkage", {"kind": "enter_temp", "order_id": oid,
+                                      "room": order.get("room"), "temp": float(temp),
+                                      "hum": hum, "fan": fan, "threshold": thr})
             self._link_note("入室联动 · 温度建议", msg, "温度建议")
 
     def start(self):
@@ -796,7 +826,9 @@ class Handler(BaseHTTPRequestHandler):
                                    "asr": (APP.ctrl.asr.status() if getattr(APP.ctrl, "asr", None)
                                            else {"engine": "none"}),
                                    "llm": ({"ready": bool(APP.ctrl.llm._healthy())}
-                                           if getattr(APP.ctrl, "llm", None) else {"ready": False})})
+                                           if getattr(APP.ctrl, "llm", None) else {"ready": False}),
+                                   "net": (APP.audio.net_status()
+                                           if hasattr(APP.audio, "net_status") else {"online": None})})
             if p == "/api/workorders":
                 return self._json({"items": APP.db.workorders(20)})
             if p == "/api/audit":

@@ -202,6 +202,37 @@ class Audio:
                 return p
         return None
 
+    def _net_ready(self, ttl=25.0):
+        """公网可用性快检（缓存 ttl 秒）。
+
+        断网时 edge-tts 会卡在连接/重试上（3 次 × 超时）→ 语音回复要等很久才 espeak。
+        先 1.2s TCP 探测一次：不可达就跳过 edge-tts，直接本地 espeak（控制/开门照常）。
+        """
+        import socket
+        now = time.time()
+        if now - getattr(self, "_net_ts", 0.0) < ttl:
+            return bool(getattr(self, "_net_ok", True))
+        ok = False
+        try:
+            sk = socket.create_connection(("speech.platform.bing.com", 443), timeout=1.2)
+            try:
+                sk.close()
+            except Exception:
+                pass
+            ok = True
+        except Exception:
+            ok = False
+        self._net_ok = ok
+        self._net_ts = now
+        if not ok:
+            self.log("[audio] 公网不可达：跳过 edge-tts，直接本地 espeak")
+        return ok
+
+    def net_status(self):
+        ts = getattr(self, "_net_ts", 0.0)
+        return {"online": bool(getattr(self, "_net_ok", True)),
+                "checked_ago": (round(time.time() - ts, 1) if ts else None)}
+
     def _edge_api_mp3(self, text):
         """同进程调 edge_tts 的 Python API → 返回 mp3 字节。
 
@@ -237,7 +268,7 @@ class Audio:
                 return hit
 
         # ---- 1) edge-tts（在线，中文自然）----
-        if self.edge_tts:
+        if self.edge_tts and self._net_ready():
             mp3_path = base + ".mp3"
             for attempt in (1, 2, 3):
                 data = self._edge_api_mp3(text)
@@ -251,6 +282,9 @@ class Audio:
                         break
                 time.sleep(0.6)
             self.log("[audio] edge-tts 3 次都失败: %s" % text[:20])
+            # 连续失败 → 25s 内不再重试 edge（避免每条语音都卡住）
+            self._net_ok = False
+            self._net_ts = time.time()
 
         # ---- 2) espeak 兜底（离线，音质差）----
         path = base + ".wav"

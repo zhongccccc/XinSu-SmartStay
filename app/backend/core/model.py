@@ -125,6 +125,12 @@ class Controller:
         with self._lk:
             s = dict(self.state)
         s["inhouse"] = self.db.inhouse_orders()
+        try:
+            _o = self.db.inhouse_orders()
+            s["room_service"] = ({"active": True, "room": _o[0]["room"],
+                                  "order_id": _o[0]["id"]} if _o else {"active": False})
+        except Exception:
+            s["room_service"] = {"active": False}
         s["workorders"] = self.db.workorders(8)
         # 房间列表附带"是否已订"，供界面置灰
         try:
@@ -161,6 +167,14 @@ class Controller:
         self._publish()
         # 入住完成 → 房间联动「回房模式」（开灯 + 低风 + 轻音乐）
         if step == "done" and prev != "done":
+            # 入住成功 → 建立房间服务权限（显式审计；权限本身由「在住订单」决定）
+            try:
+                self.db.audit("room_permission", {
+                    "action": "grant",
+                    "room": (self.state.get("room") or {}).get("no"),
+                    "order_id": self.state.get("order_id")})
+            except Exception:
+                pass
             try:
                 self._linkage("welcome")
             except Exception:
@@ -562,6 +576,10 @@ class Controller:
             self.db.checkout(order["id"])
         except Exception as e:
             self.db.audit("error", {"where": "checkout", "err": str(e)})
+        try:
+            self.db.audit("room_permission", {"action": "revoke", "room": room})
+        except Exception:
+            pass
         self._say("退房成功，开门凭证已作废")
         self._linkage("eco")
         return self.snapshot()
@@ -798,6 +816,10 @@ class Controller:
         except Exception as e:
             self.db.audit("error", {"where": "order_checkout", "err": str(e)})
         self._purge_id_photo()
+        try:
+            self.db.audit("room_permission", {"action": "revoke", "room": room})
+        except Exception:
+            pass
         self._say("退房成功，开门凭证已作废")
         self._linkage("eco")
         return self._goto("idle", "退房完成，凭证已作废｜欢迎再次光临",
