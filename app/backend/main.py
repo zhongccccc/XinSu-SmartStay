@@ -546,65 +546,18 @@ class App:
                     log("[link] 开门联动异常: %s" % e)
         elif kind == "ALARM":
             log("[lock] 告警：%s" % value)
-    def _remember_recent_card(self, name, idno, extra):
-        """记下最近一次读到的卡（20s 窗口）：刚刷完卡马上点“开始入住”可秒读，不用等下一轮读卡。"""
-        prev = getattr(self, "_recent_card", None)
-        newp = (extra or {}).get("photo_path")
-        if prev:
-            oldp = (prev.get("extra") or {}).get("photo_path")
-            if oldp and oldp != newp:
-                try:
-                    os.remove(oldp)
-                except Exception:
-                    pass
-        self._recent_card = {"ts": time.time(), "name": name, "idno": idno,
-                             "extra": dict(extra or {})}
-        if newp:
-            def _expire(p=newp):
-                time.sleep(20.0)
-                rc = getattr(self, "_recent_card", None)
-                if rc and (rc.get("extra") or {}).get("photo_path") == p:
-                    self._recent_card = None
-                    try:
-                        if os.path.exists(p):
-                            os.remove(p)
-                    except Exception:
-                        pass
-            threading.Thread(target=_expire, daemon=True).start()
-
-    def _try_recent_card(self):
-        """开始入住进入「刷证」步骤时：若 20s 内刚读到过卡（卡还在读卡器上），直接复用 → 秒进人脸。"""
-        rc = getattr(self, "_recent_card", None)
-        if not rc:
-            return False
-        age = time.time() - rc.get("ts", 0)
-        extra = rc.get("extra") or {}
-        p = extra.get("photo_path")
-        if age > 20.0 or not p or not os.path.exists(p):
-            self._recent_card = None
-            return False
-        self._recent_card = None
-        log("[idcard] 复用最近一次读卡（%.1fs 前）→ 立即进入人脸步骤" % age)
-        try:
-            self._on_idcard(rc.get("name"), rc.get("idno"), extra)
-            return True
-        except Exception as e:
-            log("[idcard] 复用最近读卡失败: %s" % e)
-            return False
-
     def _on_idcard(self, name, idno, extra=None):
         """读卡器回调：先记住证件照路径，再交给状态机。"""
         if (self.ctrl.state or {}).get("step") != "ident":
-            # 不在「刷证」步骤（待机/人脸/完成页…）：不接管这张卡。
-            # 2026-12-26：先记下这张卡 20s（含证件照，20s 过期自动删）→ 用户刚刷完卡
-            # 马上点“开始入住”时可直接复用，省掉等下一轮读卡的 7~14s。
-            try:
-                self._remember_recent_card(name, idno, extra)
-            except Exception:
-                pass
-            log("[idcard] 当前非刷证步骤：记下最近读到的卡（20s 内点开始入住可秒读）")
+            # 不在「刷证」步骤（待机/人脸/完成页…）：不接管这张卡，也不留下证件照
+            # （2026-12-26：曾试过“最近读卡 20s 复用”提速，但换人时会把上一张卡冒用给下一位 → 撤回）
+            if extra and extra.get("photo_path"):
+                try:
+                    os.remove(extra["photo_path"])
+                except Exception:
+                    pass
+            log("[idcard] 当前非刷证步骤，忽略并已丢弃证件照")
             return self.ctrl.snapshot()
-        self._recent_card = None
         if extra and extra.get("photo_path"):
             old = getattr(self.ctrl, "id_photo_path", None)
             if old and old != extra["photo_path"]:
@@ -971,13 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p == "/api/session/start":
                 APP.audio.flush()
-                snap = APP.ctrl.start()
-                try:
-                    if APP._try_recent_card():
-                        snap = APP.ctrl.snapshot()
-                except Exception:
-                    pass
-                return self._json(snap)
+                return self._json(APP.ctrl.start())
             if p == "/api/idcard/mock":
                 # 决赛版：关闭模拟刷卡（与 face 的模拟/跳过入口一起关闭）
                 if not bool(CONF.get("kiosk", {}).get("face_allow_bypass", False)):
