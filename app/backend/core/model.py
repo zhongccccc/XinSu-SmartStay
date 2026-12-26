@@ -493,7 +493,7 @@ class Controller:
         self.db.audit("stay", {"checkin": in_d, "checkin_time": t,
                                "checkout": out_d, "checkout_time": out_t,
                                "nights": nights, "total": total})
-        self._say("入住 %s %s，住 %d 晚，请扫码支付" % (in_d[5:], t, nights))
+        self._say("入住 %s %s，住 %d 晚，请输入手机号" % (in_d[5:], t, nights))
         return self._goto("phone", "请输入手机号，开门码将发送到该号码",
                           stay={"checkin": in_d, "checkin_time": t,
                                 "checkout": out_d, "checkout_time": out_t,
