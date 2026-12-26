@@ -547,6 +547,15 @@ class App:
                     log("[link] 开门联动异常: %s" % e)
         elif kind == "ALARM":
             log("[lock] 告警：%s" % value)
+    def _ignore_pending_idcard(self):
+        """返回/重新开始时作废在路上的读卡请求（避免上一张卡的名字串到下一张）。"""
+        w = getattr(self, "idcard_web", None)
+        if w is not None and hasattr(w, "ignore_pending"):
+            try:
+                w.ignore_pending()
+            except Exception:
+                pass
+
     def _on_idcard_absent(self):
         """读卡器这一轮没读到卡 → 记一笔，用来识别“卡刚放上来”（无卡→有卡）。"""
         self._card_absent = True
@@ -944,6 +953,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p == "/api/session/start":
                 APP.audio.flush()
+                try:
+                    APP._ignore_pending_idcard()
+                except Exception:
+                    pass
                 return self._json(APP.ctrl.start())
             if p == "/api/idcard/mock":
                 # 决赛版：关闭模拟刷卡（与 face 的模拟/跳过入口一起关闭）
@@ -1043,10 +1056,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.ctrl.issue())
             if p == "/api/cancel":
                 APP.audio.flush()
+                try:
+                    APP._ignore_pending_idcard()
+                except Exception:
+                    pass
                 return self._json(APP.ctrl.cancel())
             if p == "/api/reset":
                 # 完成并返回：只回待机，保留门锁凭证
                 APP.audio.flush()
+                try:
+                    APP._ignore_pending_idcard()
+                except Exception:
+                    pass
                 return self._json(APP.ctrl.reset())
             if p == "/api/home":
                 st = APP.home.status()
@@ -1091,6 +1112,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(dict(snap or {}, ok=True))
             if p == "/api/back":
                 APP.audio.flush()
+                try:
+                    APP._ignore_pending_idcard()
+                except Exception:
+                    pass
                 return self._json(APP.ctrl.back())
             if p == "/api/voice":
                 d = self._body()

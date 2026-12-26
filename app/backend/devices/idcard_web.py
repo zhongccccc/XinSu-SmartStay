@@ -107,7 +107,18 @@ class IdCardWebApi:
         self.log('[idcard] 证件照已保存 %s (%d KB)' % (path, len(raw)//1024))
         return path
 
+    def ignore_pending(self):
+        """作废“已经在路上的读卡请求”（返回/重新开始之后，只认这之后新发起的读卡）。
+
+        读卡是 ~7s 一轮的长请求：返回后仍在路上的那笔请求读到的是上一张卡，
+        若不丢弃，返回后第一次“新读卡”会拿到上一张卡的名字（2026-12-26 用户报的 bug）。
+        """
+        self._ignore_before = time.time()
+        self._last = None          # 允许重新读同一张卡（不被 5s 去重挡掉）
+        self._last_ts = 0.0
+
     def poll_once(self):
+        t_start = time.time()
         try:
             d = self._get()
         except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -122,6 +133,10 @@ class IdCardWebApi:
         self.online = True
         self.last_ok = time.time()
         card = self._parse(d)
+        if card and t_start < getattr(self, "_ignore_before", 0.0):
+            # 这笔读卡请求是在“返回/重新开始”之前发出的 → 结果作废（可能是上一张卡）
+            self.log("[idcard] 丢弃过期读卡结果（请求早于返回/重新开始）")
+            return None
         if not card:
             # 这一轮没读到卡（读卡区空/读卡失败）→ 通知上层（用来识别“卡刚放上来”）
             try:
