@@ -67,12 +67,6 @@
   $('#roomLabel').textContent = ROOM + ' 房 · 小芯语音助手';
   $('#iRoom').textContent = ROOM;
 
-  /* 酒店名 / WiFi 名（只取公开信息，不显示密码） */
-  getJSON('/api/health').then(function (h) {
-    var hotel = (h && h.hotel) || {};
-    if (hotel.wifi) $('#iWifi').textContent = hotel.wifi;
-  }).catch(function () {});
-
   /* ============================================================
      环境数据 / 设备状态
      ============================================================ */

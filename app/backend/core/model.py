@@ -1054,7 +1054,7 @@ class Controller:
         if "早餐" in t:
             return "早餐时间为 07:00-10:00，位于 3 层全日制餐厅"
         if "wifi" in tl or "无线" in t or "网络密码" in t:
-            return "无线网络名称 XINSU-GUEST，密码 88888888"
+            return "抱歉，本店暂不提供无线网络"
         if "停车" in t:
             return "住店客人可免费停车，凭房卡至 B1 前台登记"
         if "发票" in t:

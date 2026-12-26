@@ -20,7 +20,6 @@ HOTEL = {
     "name": "芯宿·智控",
     "sub": "深圳湾科技园店",
     "brand": "RISC-V SpacemiT K1",
-    "wifi": "XINSU-GUEST",
 }
 
 # 房型 / 房价 / 库存 —— 一体机选房用
