@@ -33,7 +33,7 @@ MUSIC_RESUME_RE = re.compile(r'(继续|接着放|接着播|恢复播放)')
 MUSIC_NEXT_RE = re.compile(r'(下一首|换一首|换首歌|下首)')
 VOL_UP_RE = re.compile(r'(声音|音量|大声).{0,3}(大|高)|大点声|大声点|太小声')
 VOL_DOWN_RE = re.compile(r'(声音|音量).{0,3}(小|低)|小点声|小声点')
-ENV_ALL_RE = re.compile(r'环境.{0,3}(怎么样|如何|情况|数据)|温湿度|房间状态|房间情况|屋里情况|室内环境|室内情况|房间怎么样|屋里怎么样')
+ENV_ALL_RE = re.compile(r'环境.{0,3}(怎么样|如何|情况|数据)|房间状态|房间情况|屋里情况|室内环境|室内情况|房间怎么样|屋里怎么样')
 TEMP_RE = re.compile(r'(温度|室温|多少度|几度|冷不冷|热不热|多少℃)')
 HUM_RE = re.compile(r'(湿度|潮不潮|干不干|潮湿度)')
 LUX_RE = re.compile(r'(光照|光线|亮度|多亮|亮不亮|暗不暗|采光)')
@@ -534,23 +534,28 @@ class RoomVoice:
         if self.home is not None:
             dt = self.home.data or {}
 
-            # 2026-12-26：一次问了几个就答几个（“温度湿度怎么样”原来只答温度）
-            _ask_t = bool(TEMP_RE.search(t))
+            # 2026-12-26：问什么答什么 —— 只答用户问到的字段，没问的不塞
+            #   「温度湿度怎么样」→ 温度+湿度；「温湿度」→ 温度+湿度；
+            #   「环境怎么样 / 房间情况 / 室内环境」→ 温度+湿度+光照（环境全项）
+            _wsh = bool(re.search(r'温湿度', t))
+            _ask_t = bool(TEMP_RE.search(t)) or _wsh
             _ask_h = bool(HUM_RE.search(t))
             _ask_l = bool(LUX_RE.search(t))
             _ask_g = bool(GAS_RE.search(t))
-            _ask_all = bool(ENV_ALL_RE.search(t)) or (sum([_ask_t, _ask_h, _ask_l]) >= 2)
-            if _ask_all:
-                tp, hu, lx = dt.get("temp"), dt.get("hum"), dt.get("lux")
-                if tp is None and hu is None and lx is None:
+            _ask_all = bool(ENV_ALL_RE.search(t))
+            if _ask_all or sum([_ask_t, _ask_h, _ask_l, _ask_g]) >= 2:
+                tp, hu, lx, gs = dt.get("temp"), dt.get("hum"), dt.get("lux"), dt.get("gas")
+                if tp is None and hu is None and lx is None and gs is None:
                     return self._ret("暂时读不到房间环境数据", "查环境", "环境", False)
                 parts = []
-                if tp is not None:
+                if (_ask_all or _ask_t) and tp is not None:
                     parts.append("温度 %.1f 度" % float(tp))
-                if hu is not None:
+                if (_ask_all or _ask_h) and hu is not None:
                     parts.append("湿度 %.0f%%" % float(hu))
-                if lx is not None:
+                if (_ask_all or _ask_l) and lx is not None:
                     parts.append("光照 %d" % int(lx))
+                if _ask_g and gs is not None:
+                    parts.append("燃气 %d" % int(gs))
                 return self._ret("房间现在 " + "，".join(parts), "查环境", "环境", True)
             if _ask_t:
                 tp = dt.get("temp")

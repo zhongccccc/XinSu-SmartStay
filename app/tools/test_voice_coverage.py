@@ -305,6 +305,16 @@ def main():
         rep = r.get("reply", "")
         run_case("combined_query", u, r.get("kind") == "环境" and "温度" in rep and "湿度" in rep,
                  "kind=%s reply=%r" % (r.get("kind"), rep[:60]))
+    # 没问的字段不能硬塞（“温度湿度”只答温湿度，不答光照；问光照才答光照）
+    r1 = rv.handle("温度湿度怎么样").get("reply", "")
+    r2 = rv.handle("现在温湿度怎么样").get("reply", "")
+    r3 = rv.handle("温度湿度光照怎么样").get("reply", "")
+    r4 = rv.handle("环境怎么样").get("reply", "")
+    run_case("only_asked", "温度湿度→不答光照", ("光照" not in r1) and ("温度" in r1) and ("湿度" in r1), repr(r1[:60]))
+    run_case("only_asked", "温湿度→不答光照", ("光照" not in r2) and ("温度" in r2) and ("湿度" in r2), repr(r2[:60]))
+    run_case("only_asked", "温度湿度光照→三个都答", all(k in r3 for k in ("温度", "湿度", "光照")), repr(r3[:60]))
+    run_case("only_asked", "环境怎么样→环境全项", all(k in r4 for k in ("温度", "湿度", "光照")), repr(r4[:60]))
+    run_case("only_asked", "只问温度→不答湿度", ("温度" in rv.handle("现在多少度").get("reply", "")) and ("湿度" not in rv.handle("现在多少度").get("reply", "")), repr(rv.handle("现在多少度").get("reply", "")[:50]))
     # 关音乐要播报
     music._playing = True
     rep_stop = rv.handle("关音乐").get("reply", "")
