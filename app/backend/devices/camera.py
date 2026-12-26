@@ -193,7 +193,8 @@ class Camera:
             fail = 0
             h, w = frame.shape[:2]
             if w > 640:
-                frame = cv2.resize(frame, (640, int(h * 640 / w)), interpolation=cv2.INTER_AREA)
+                # 2026-12-26：1080p→640 用 INTER_LINEAR（15.3ms→9.8ms/帧），配合多线程 videoconvert 提帧率
+                frame = cv2.resize(frame, (640, int(h * 640 / w)), interpolation=cv2.INTER_LINEAR)
             if self.rotate == 180:
                 frame = frame[::-1, ::-1].copy()
             elif self.rotate == 90:

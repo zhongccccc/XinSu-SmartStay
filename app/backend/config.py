@@ -75,7 +75,7 @@ def load_config():
             "config": "/usr/share/camera_json/csi3_camera_auto.json",
             "pipeline": ("spacemitsrc location={cfg} close-dmabuf=1 ! "
                          "video/x-raw,format=NV12,width=1920,height=1080 ! "
-                         "videoconvert ! video/x-raw,format=BGR ! "
+                         "videoconvert n-threads=4 ! video/x-raw,format=BGR ! "
                          "appsink drop=true max-buffers=1 sync=false"),
         },
         "kiosk": {"port": 8080, "idle_timeout": 60, "face_required": True},
