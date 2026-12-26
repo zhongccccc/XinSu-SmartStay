@@ -49,8 +49,8 @@
     "seconds": 4.0
   },
   "audio": {
-    "kiosk_serial": "958E8A197CC84453",
-    "room_serial": "B58D8A1971604553",
+    "kiosk_serial": "B58D8A1971604553",
+    "room_serial": "958E8A197CC84453",
     "mic_match": "C-Media"
   }
 }
