@@ -113,29 +113,15 @@ def main():
     check("B2 回话提到光线充足", any("光线充足" in n[1] for n in st.room_voice.notes), st.room_voice.notes)
     check("B3 审计 light=null", '"light": null' in last_audit(db, "linkage"))
 
-    print("=== C 住客进入 → 温度建议 ===")
+    print("=== C 住客进入 → 已按要求去掉自动开风扇/温度联动 ===")
     db = DB(":memory:")
     add_order(db)
     st = make_app(db, temp=28.5)
     st._on_pir_enter()
-    check("C1 28.5℃ 风扇关 → 自动开风扇 30 档 + 回话",
-          st.home.data["fan"] == 30 and any("有点热" in n[1] for n in st.room_voice.notes),
+    check("C1 28.5℃ → 不自动开风扇、不发提示",
+          st.home.data["fan"] == 0 and len(st.room_voice.notes) == 0,
           "fan=%s notes=%s" % (st.home.data["fan"], st.room_voice.notes))
-    check("C2 审计 enter_temp", '"kind": "enter_temp"' in last_audit(db, "linkage") and '"temp": 28.5' in last_audit(db, "linkage"))
-    n1 = len(st.room_voice.notes)
-    st._on_pir_enter()
-    check("C3 同一次入住不重复建议", len(st.room_voice.notes) == n1)
-
-    db = DB(":memory:"); add_order(db)
-    st = make_app(db, temp=22.0)
-    st._on_pir_enter()
-    check("C4 22℃ → 不建议", len(st.room_voice.notes) == 0)
-
-    db = DB(":memory:"); add_order(db)
-    st = make_app(db, temp=28.5)
-    st.home.data["fan"] = 30
-    st._on_pir_enter()
-    check("C5 已开风扇 → 不建议", len(st.room_voice.notes) == 0)
+    check("C2 无 enter_temp 审计", '"kind": "enter_temp"' not in last_audit(db, "linkage"))
 
     print("=== D 无在住订单 → 不联动 ===")
     db = DB(":memory:")

@@ -184,21 +184,18 @@ class RoomVoice:
         light_on = fan = None
         music = None
         if key == "welcome":
-            light_on, fan, music = True, 30, "02"
-            # 2026-12-26：风扇随温度 —— 26℃ 以下回房不开风扇
+            # 2026-12-26：按要求去掉风扇联动 → 回房模式不再动风扇（只开灯 + 放音乐）
+            light_on, fan, music = True, None, "02"
             _temp = None
             try:
                 if self.home is not None:
                     _temp = (self.home.data or {}).get("temp")
             except Exception:
                 _temp = None
-            if _temp is not None and float(_temp) < 26.0:
-                fan = 0
-                reply = "欢迎回来！室温 %.1f 度很舒适，已为您开灯并播放轻快晨光" % float(_temp)
-            elif _temp is not None:
-                reply = "欢迎回来！室温 %.1f 度，已为您开灯、风扇低档，并播放轻快晨光" % float(_temp)
+            if _temp is not None:
+                reply = "欢迎回来！室温 %.1f 度，已为您开灯并播放轻快晨光" % float(_temp)
             else:
-                reply = "欢迎回来！已为您开灯、风扇低档，并播放轻快晨光"
+                reply = "欢迎回来！已为您开灯并播放轻快晨光"
         elif key == "read":
             light_on, fan, music = True, 60, "01"
             reply = "阅读模式：灯已打开、风扇中档，为您播放舒缓钢琴"
@@ -212,8 +209,9 @@ class RoomVoice:
             light_on, fan, music = True, 0, "stop"
             reply = "起夜灯已打开，注意脚下"
         else:
-            light_on, fan, music = False, 0, "stop"
-            reply = "已进入节能模式：灯、风扇已关，音乐已停"
+            # 2026-12-26：联动不再动风扇
+            light_on, fan, music = False, None, "stop"
+            reply = "已进入节能模式：灯已关，音乐已停"
         ok = True
         try:
             if self.home is not None:

@@ -323,15 +323,19 @@ def main():
     r_X = rv2.handle("有点热"); rep = r_X.get("reply", "")
     check("C3 室温 26 风扇关 → 开 30 档", home.data["fan"] == 30, "fan=%s" % home.data["fan"])
 
-    print("=== D 回房模式风扇随温度（26℃ 阈值）===")
+    print("=== D 回房模式不再联动风扇（2026-12-26 按要求去掉）===")
     home.data.update({"temp": 22.0, "fan": 0, "light": 0})
     r_X = rv2.apply_scene("welcome")
-    check("D1 22℃ 回房 → 不开风扇（只开灯）", home.data["fan"] == 0 and home.data["light"] == 1,
+    check("D1 22℃ 回房 → 开灯、不动风扇", home.data["fan"] == 0 and home.data["light"] == 1,
           "fan=%s light=%s reply=%s" % (home.data["fan"], home.data["light"], r_X.get("reply")))
     home.data.update({"temp": 27.0, "fan": 0, "light": 0})
     r_X = rv2.apply_scene("welcome")
-    check("D2 27℃ 回房 → 风扇 30 档", home.data["fan"] == 30 and home.data["light"] == 1,
+    check("D2 27℃ 回房 → 仍不开风扇（只开灯）", home.data["fan"] == 0 and home.data["light"] == 1,
           "fan=%s light=%s reply=%s" % (home.data["fan"], home.data["light"], r_X.get("reply")))
+    home.data.update({"temp": 27.0, "fan": 60, "light": 0})
+    r_X = rv2.apply_scene("welcome")
+    check("D3 27℃ 已开 60 档 → 回房不动风扇", home.data["fan"] == 60 and home.data["light"] == 1,
+          "fan=%s light=%s" % (home.data["fan"], home.data["light"]))
 
     print()
     bad = [n for n, ok in RESULTS if not ok]

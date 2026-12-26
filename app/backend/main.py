@@ -433,43 +433,11 @@ class App:
             self._link_note("开门联动 · 首次回房", msg, "回房联动")
 
     def _on_pir_enter(self):
-        """住客进入联动：室温偏高且风扇没开 → 给一次风扇建议（每次入住一次）。"""
-        order = self._link_order()
-        if not order:
-            return
-        oid = order.get("id")
-        if getattr(self, "_advised_order", None) == oid:
-            return
-        try:
-            data = self.home.data or {}
-            temp = data.get("temp")
-            fan = int(data.get("fan") or 0)
-            hum = data.get("hum")
-        except Exception:
-            return
-        if temp is None:
-            return
-        try:
-            thr = float((CONF.get("linkage") or {}).get("temp_advice_threshold", 26.0))
-        except Exception:
-            thr = 26.0
-        if float(temp) >= thr and fan <= 0:
-            self._advised_order = oid
-            # 2026-12-26：≥26℃ 直接联动开风扇（不只是给建议）
-            auto_ok = False
-            try:
-                auto_ok = bool(self.home.fan(30))
-            except Exception:
-                auto_ok = False
-            if auto_ok:
-                msg = "室温 %.1f 度，有点热，已为您打开风扇（30 档）。" % float(temp)
-            else:
-                msg = "室温 %.1f 度，有点热。说一句「有点热」，我帮您开风扇。" % float(temp)
-            self.db.audit("linkage", {"kind": "enter_temp", "order_id": oid,
-                                      "room": order.get("room"), "temp": float(temp),
-                                      "hum": hum, "fan": fan, "threshold": thr,
-                                      "auto_fan": auto_ok, "fan_after": 30 if auto_ok else fan})
-            self._link_note("入室联动 · 温度联动", msg, "温度联动")
+        """住客进入联动：2026-12-26 按要求取消（不要风扇的联动了）。
+
+        不再自动开风扇、也不再发温度联动提示。保留方法名（调用点/测试仍会调它）。
+        """
+        return
 
     def start(self):
         self.scanner.start()
