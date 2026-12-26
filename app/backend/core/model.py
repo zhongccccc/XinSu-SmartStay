@@ -269,6 +269,12 @@ class Controller:
 
     def _say(self, text, sink=None):
         if text:
+            # 2026-12-26：新提示先清掉还在排队/正在播的旧提示 —— 否则连续几步下来
+            # 语音会排在画面后面好几秒（“画面都显示完了，语音才播出来”）。
+            try:
+                self.audio.flush()
+            except Exception:
+                pass
             self.audio.say(text, sink=sink)
 
     # ---------- 房间环境（智能家居板） ----------

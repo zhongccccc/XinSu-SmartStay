@@ -282,13 +282,19 @@ class Camera:
         return None
 
     def mjpeg(self, fps=10):
-        interval = 1.0 / max(1, fps)
+        # 2026-12-26：只在“有新帧”时编码/发送，不再固定 sleep(0.1) 等间隔
+        # （固定间隔 + 编码耗时 → 只有 7.5fps；摄像头源本身 ~9.8fps）。
+        last_ts = None
         while True:
-            data = self.jpeg(560, 65)
+            ts = self.last_ts
+            if self.last_frame is None or ts == last_ts:
+                time.sleep(0.004)
+                continue
+            last_ts = ts
+            data = self.jpeg(560, 60)
             if data:
                 yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data)
                        + data + b"\r\n")
-            time.sleep(interval)
 
     def info(self):
         paused = bool(getattr(self, "_paused", False))

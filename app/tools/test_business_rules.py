@@ -299,13 +299,12 @@ def main():
     home.data.update({"fan": 0})
     ctrl.checkout("8801")
     rep, act, kind = ask("送两瓶水")
-    check("B8 退房后送物被拒（语音服务权限结束）", "没有在住订单" in rep, rep)
+    check("B8 退房后房间语音不响应（未入住不唤醒）", rep == "" and kind == "silent", (rep, kind))
     home.data.update({"light": 0, "fan": 0})
     rep, act, kind = ask("开灯")
-    check("B8a 退房后语音开灯被拒（房间设备权限结束）",
-          home.data["light"] == 0 and "已退房" in rep, rep)
+    check("B8a 退房后语音不响应（灯未被操作）", home.data["light"] == 0 and rep == "", (rep, kind))
     rep, act, kind = ask("回房模式")
-    check("B8b 退房后语音场景被拒", home.data["light"] == 0 and "已退房" in rep, rep)
+    check("B8b 退房后语音不响应（场景未执行）", home.data["light"] == 0 and rep == "", (rep, kind))
 
     print("=== C 联动：有点热（温度 + 档位）===")
     ctrl, db, lock, audio = new_ctrl()

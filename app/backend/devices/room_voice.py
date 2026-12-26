@@ -356,6 +356,9 @@ class RoomVoice:
         t0 = (text or "").strip()
         if not t0:
             return {"reply": "", "action": None, "kind": "empty"}
+        # 2026-12-26：未入住 → 房间语音助手不响应（按住说话 / 唤醒词 都不应答）
+        if self.ctrl is not None and not self._bound_room():
+            return {"reply": "", "action": None, "kind": "silent"}
         # 绑定当前在住订单的房间（无在住时保留传入的 room，仅用于兜底显示）
         try:
             bind = self._bound_room()
@@ -714,6 +717,10 @@ class RoomVoice:
                 woke, rest = self.strip_wake(text)
                 if not woke:
                     continue
+                # 2026-12-26：未入住（没有在住订单）→ 不唤醒、不回应
+                if self.ctrl is not None and not self._bound_room():
+                    self.log("[room] 未入住：忽略唤醒 %r" % text[:16])
+                    continue
                 self.log("[room] 唤醒: %r -> 指令: %r" % (text, rest))
                 if not rest:
                     # 只喊了唤醒词：短促回一句，然后立刻再听一次拿指令
@@ -728,6 +735,8 @@ class RoomVoice:
                     self.last_text = text2
                     woke2, rest2 = self.strip_wake(text2)
                     if not rest2:
+                        continue
+                    if self.ctrl is not None and not self._bound_room():
                         continue
                     self.log("[room] 第二段指令: %r" % rest2)
                     r2 = self.handle(rest2)
