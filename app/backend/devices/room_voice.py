@@ -244,10 +244,19 @@ class RoomVoice:
         r = self.apply_scene(key)
         text = {"welcome": "入住联动 · 回房模式",
                 "eco": "退房联动 · 节能模式"}.get(key, "自动联动")
+        # 2026-12-26：入住联动时客人还在大堂、还没进房/输开门码 → 不能播“欢迎回来”，
+        # 也不播报；只静默执行设备联动 + 客房屏留记录。
+        silent = (key == "welcome")
+        if silent:
+            r = dict(r)
+            r["reply"] = "房间已为您准备好：迎宾模式已开启"
+            self.last_reply = r["reply"]
         try:
             self.note_chat(text, r["reply"], r["action"])
         except Exception:
             pass
+        if silent:
+            return r
         try:
             self._last_reply_ts = time.time()
             rs = getattr(self.audio, "room_sink", "") or None

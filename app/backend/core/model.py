@@ -267,14 +267,16 @@ class Controller:
         threading.Thread(target=_work, daemon=True, name="chat-stream").start()
         return {"ok": True, "id": mid, "stream": True}
 
-    def _say(self, text, sink=None):
+    def _say(self, text, sink=None, cut=True):
         if text:
             # 2026-12-26：新提示先清掉还在排队/正在播的旧提示 —— 否则连续几步下来
             # 语音会排在画面后面好几秒（“画面都显示完了，语音才播出来”）。
-            try:
-                self.audio.flush()
-            except Exception:
-                pass
+            # cut=False：不打断上一句，排到它后面（支付成功→开门码已生成 这类连续播报用）。
+            if cut:
+                try:
+                    self.audio.flush()
+                except Exception:
+                    pass
             self.audio.say(text, sink=sink)
 
     # ---------- 房间环境（智能家居板） ----------
@@ -655,7 +657,7 @@ class Controller:
                 self.db.update_order(oid, status="inhouse", lock_code=code,
                                      sms_status=sms_status,
                                      payload={"lock": str(detail)[:160]})
-            self._say("开门码已生成，祝您入住愉快")
+            self._say("开门码已生成，祝您入住愉快", cut=False)
             self._goto("done", "开锁凭证已下发，祝您入住愉快", lock_code=code,
                        order_id=oid, sms_status=sms_status, lock_ok=True,
                        lock_reason=str(detail)[:120])
