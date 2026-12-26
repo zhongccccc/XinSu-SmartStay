@@ -161,6 +161,13 @@ class Audio:
                 usb_id = m.group(1)
         if not usb_id:
             return False
+        try:
+            insp = self._wpctl(["inspect", usb_id]) or ""
+            # 2026-12-26：校验抓到的确实是 Sink（曾出现误抓到 USB 麦克风 id=84 的情况）
+            if 'media.class = "Audio/Sink"' not in insp:
+                return False
+        except Exception:
+            pass
         if cur_default == usb_id:
             return True
         try:
@@ -251,7 +258,13 @@ class Audio:
             return bytes(buf)
 
         try:
-            return asyncio.run(_collect())
+            # 2026-12-26：加 6s 超时。原来没有超时，网络半死时 asyncio.run 会一直挂着，
+            # 堵死整个播报队列 → 之后所有 TTS 都没声音（15:29-15:39 的“音响不出声”）。
+            return asyncio.run(asyncio.wait_for(_collect(), timeout=6.0))
+        except asyncio.TimeoutError:
+            self.log("[audio] edge-tts 超时 6s，放弃本次合成")
+            self._edge_hang = True
+            return None
         except Exception as e:
             self.log("[audio] edge-tts API 失败: %s" % str(e)[:120])
             return None
@@ -271,6 +284,7 @@ class Audio:
         if self.edge_tts and self._net_ready():
             mp3_path = base + ".mp3"
             for attempt in (1, 2, 3):
+                self._edge_hang = False
                 data = self._edge_api_mp3(text)
                 if data and len(data) > 1000:
                     try:
@@ -280,6 +294,8 @@ class Audio:
                     except Exception as e:
                         self.log("[audio] 写 mp3 缓存失败: %s" % str(e)[:80])
                         break
+                if getattr(self, "_edge_hang", False):
+                    break            # 超时了就别再重试，直接 espeak 兜底
                 time.sleep(0.6)
             self.log("[audio] edge-tts 3 次都失败: %s" % text[:20])
             # 连续失败 → 25s 内不再重试 edge（避免每条语音都卡住）
