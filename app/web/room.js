@@ -8,8 +8,18 @@
 
   /* ---------- 自适应缩放 ---------- */
   function fit() {
-    var s = Math.min(window.innerWidth / 800, window.innerHeight / 480);
-    $('#stage').style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+    var sw = window.innerWidth, sh = window.innerHeight;
+    var st = $('#stage');
+    if (sw > 800.5 || sh > 480.5) {
+      /* 窗口比面板大（启动偶发没拿到 800×480 全屏时）→ 不再放大，1:1 贴左上，
+         避免整屏被放大裁切（“占比奇怪”）。正常 800×480 全屏不会走到这里。 */
+      st.style.left = '0'; st.style.top = '0';
+      st.style.transform = 'translate(0,0) scale(1)';
+      return;
+    }
+    st.style.left = '50%'; st.style.top = '50%';
+    var s = Math.min(sw / 800, sh / 480);
+    st.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
   }
   window.addEventListener('resize', fit);
   fit();

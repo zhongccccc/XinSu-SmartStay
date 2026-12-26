@@ -561,7 +561,8 @@ function renderDevices(d) {
   DEVICES = d;
   const bar = $('#devbar');
   bar.innerHTML = '';
-  (d.items || []).forEach((it) => {
+  /* 大屏底栏不显示「房卡读写」状态（2026-12-26 需求） */
+  (d.items || []).filter((it) => !/房卡/.test(it.label || '')).forEach((it) => {
     const s = document.createElement('div');
     s.className = 'dev ' + (it.present ? 'ok' : 'off');
     s.innerHTML = `<i class="dot"></i>${it.label}`;
