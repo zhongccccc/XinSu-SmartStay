@@ -901,9 +901,9 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return self._json(APP.ctrl.start())
             if p == "/api/idcard/mock":
-                # 决赛版：关闭模拟刷卡（与 face 的模拟/跳过入口一起关闭）
+                # 当前版本：关闭模拟刷卡（与 face 的模拟/跳过入口一起关闭）
                 if not bool(CONF.get("kiosk", {}).get("face_allow_bypass", False)):
-                    return self._json({"ok": False, "msg": "决赛版已关闭模拟刷卡，请刷真实身份证"})
+                    return self._json({"ok": False, "msg": "当前版本已关闭模拟刷卡，请刷真实身份证"})
                 APP.ctrl.mock_idcard()
                 return self._json(APP.ctrl.snapshot())
             if p == "/api/idcard/inject":
@@ -1213,7 +1213,7 @@ class Handler(BaseHTTPRequestHandler):
         d = self._body()
         if APP.ctrl.state["step"] != "face":
             return APP.ctrl.snapshot()
-        # 决赛版：**关闭「模拟核验 / 跳过人脸」入口**。
+        # 当前版本：**关闭「模拟核验 / 跳过人脸」入口**。
         # 仅当配置显式 kiosk.face_allow_bypass=true（默认 false，config 里也不开）才保留演示入口。
         allow_bypass = bool(CONF.get("kiosk", {}).get("face_allow_bypass", False))
         if allow_bypass and not d.get("real"):
