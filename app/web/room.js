@@ -31,12 +31,18 @@
       return r.json();
     });
   }
-  function postJSON(path, body) {
+  function postJSON(path, body, timeoutMs) {
+    /* 2026-12-26：加超时（之前 fetch 无超时，请求一挂住 → BUSY 永远不清 → 全部按钮点不动） */
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, timeoutMs || 15000) : null;
     return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    }).then(function (r) { return r.json(); });
+      body: JSON.stringify(body || {}),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) { return r.json(); })
+      .then(function (d) { if (timer) clearTimeout(timer); return d; },
+            function (e) { if (timer) clearTimeout(timer); throw e; });
   }
 
   var TOAST_T = null;
@@ -144,6 +150,22 @@
   var ASSIST = null;
   var CHAT_SIG = null;
   var BUSY = false;
+  var BUSY_T = 0;
+  /* 2026-12-26：BUSY 看门狗 —— 任何请求挂住/异常，15s 后强制恢复按钮，不再卡死 */
+  function setBusy(v) {
+    BUSY = !!v;
+    if (BUSY_T) { clearTimeout(BUSY_T); BUSY_T = 0; }
+    if (BUSY) {
+      BUSY_T = setTimeout(function () {
+        BUSY = false; BUSY_T = 0;
+        try { toast('操作超时，请重试'); } catch (_) {}
+        var b = $('#btnTalk');
+        if (b) b.classList.remove('rec', 'busy');
+        var t = $('#talkTxt');
+        if (t) t.textContent = '按住说话';
+      }, 15000);
+    }
+  }
 
   function cleanUserText(t) {
     var s = (t || '').replace(/^[^，,。.！!？?\s]*(?:小芯|小新|小心|小欣)[，,。.\s]*/, '');
@@ -229,7 +251,7 @@
      ============================================================ */
   function doListen() {
     if (BUSY) return;
-    BUSY = true;
+    setBusy(true);
     var btn = $('#btnTalk');
     var txt = $('#talkTxt');
     btn.classList.add('rec', 'busy');
@@ -246,7 +268,7 @@
       });
     }
     p.then(function () {
-      return postJSON('/api/assistant/listen', { seconds: 3, source: 'room' });
+      return postJSON('/api/assistant/listen', { seconds: 3, source: 'room' }, 60000);
     }).then(function (r) {
       if (r && r.text) {
         toast(r.reply || '收到');
@@ -259,7 +281,7 @@
       clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
       btn.classList.remove('rec', 'busy');
       txt.textContent = '按住说话';
-      BUSY = false;
+      setBusy(false);
       var tail = wasRunning ? postJSON('/api/assistant/start', {}) : Promise.resolve();
       tail.then(function () { setTimeout(refreshStatus, 500); });
     });
@@ -275,15 +297,15 @@
      ============================================================ */
   function say(text) {
     if (BUSY) return Promise.resolve();
-    BUSY = true;
-    return postJSON('/api/assistant/voice', { text: '小芯小芯，' + text, room: ROOM })
+    setBusy(true);
+    return postJSON('/api/assistant/voice', { text: '小芯小芯，' + text, room: ROOM }, 60000)
       .then(function (r) {
         if (r && r.ok) toast(r.reply || '好的');
         else toast((r && r.reply) || '没听懂，请再说一次');
       })
       .catch(function () { toast('助手暂时不可用'); })
       .then(function () {
-        BUSY = false;
+        setBusy(false);
         return new Promise(function (res) { setTimeout(res, 600); });
       })
       .then(function () { return refreshStatus(); });
@@ -315,22 +337,22 @@
   function handleAct(act) {
     if (BUSY) return;
     if (act === 'light-on' || act === 'light-off') {
-      BUSY = true;
+      setBusy(true);
       postJSON('/api/home/light', { on: act === 'light-on' }).then(function (r) {
         toast(r && r.ok ? (act === 'light-on' ? '灯已打开' : '灯已关闭') : ((r && r.msg) || '灯控失败'));
         setTimeout(refreshHome, 500);
       }).catch(function () { toast('灯控失败'); })
-        .then(function () { setTimeout(function () { BUSY = false; }, 500); });
+        .then(function () { setTimeout(function () { setBusy(false); }, 500); });
       return;
     }
     if (act.indexOf('fan-') === 0) {
       var duty = parseInt(act.slice(4), 10) || 0;
-      BUSY = true;
+      setBusy(true);
       postJSON('/api/home/fan', { duty: duty }).then(function (r) {
         toast(r && r.ok ? (duty ? ('风扇调到 ' + duty + ' 档') : '风扇已关') : ((r && r.msg) || '风扇控制失败'));
         setTimeout(refreshHome, 500);
       }).catch(function () { toast('风扇控制失败'); })
-        .then(function () { setTimeout(function () { BUSY = false; }, 500); });
+        .then(function () { setTimeout(function () { setBusy(false); }, 500); });
       return;
     }
     var t = ACT_TEXT[act];
