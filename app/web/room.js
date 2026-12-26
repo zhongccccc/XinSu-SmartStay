@@ -138,6 +138,19 @@
   refreshHome();
   setInterval(refreshHome, 2500);
 
+  /* 2026-12-26：客房音响音量模块 */
+  function paintVol(v) {
+    var e = document.getElementById('stVol');
+    if (e) e.textContent = (Number(v) <= 0 ? '静音' : (Number(v) + '%'));
+  }
+  function refreshVol() {
+    return getJSON('/api/volume').then(function (d) {
+      if (d && d.ok) paintVol(d.volume);
+    }).catch(function () {});
+  }
+  refreshVol();
+  setInterval(refreshVol, 3000);
+
   /* ============================================================
      小芯：状态 / 对话记录
      ============================================================ */
@@ -310,6 +323,8 @@
     'music-next': '下一首',
     'music-pause': '暂停',
     'music-stop': '关掉音乐',
+    'vol-down': '音量减小',
+    'vol-up': '音量增大',
     'svc-water': '送两瓶水',
     'svc-slippers': '送一双拖鞋',
     'svc-clean': '打扫房间',
@@ -330,6 +345,16 @@
 
   function handleAct(act) {
     if (BUSY) return;
+    /* 2026-12-26：音量 ± （调客房音响 sink 音量，±10%） */
+    if (act === 'vol-down' || act === 'vol-up') {
+      setBusy(true);
+      postJSON('/api/volume', { delta: act === 'vol-up' ? 10 : -10 }).then(function (r) {
+        if (r && r.ok) { paintVol(r.volume); toast('音量 ' + r.volume + '%'); }
+        else { toast('音量调节失败'); }
+      }).catch(function () { toast('音量调节失败'); })
+        .then(function () { setTimeout(function () { setBusy(false); }, 400); });
+      return;
+    }
     if (act === 'light-on' || act === 'light-off') {
       setBusy(true);
       postJSON('/api/home/light', { on: act === 'light-on' }).then(function (r) {

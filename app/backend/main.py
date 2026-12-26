@@ -529,18 +529,11 @@ class App:
         self._card_absent = True
 
     def _skip_step(self):
-        """内部测试：三击「立即验证」/「立即识别」→ 跳过当前环节，直接进入下一步。
+        """内部测试：三击「立即识别」（人脸页）→ 跳过人脸识别，直接进入选房。
 
-        等同之前的「模拟验证」：身份核验用随机演示身份跳过；人脸直接判通过（decision=skip）。
+        等同之前的「模拟验证」：人脸直接判通过（decision=skip）。
         """
         step = (self.ctrl.state or {}).get("step")
-        if step == "ident":
-            log("[skip] 三击「立即验证」→ 跳过身份核验（模拟刷卡 → 人脸）")
-            try:
-                return self.ctrl.mock_idcard()
-            except Exception as e:
-                log("[skip] 跳过身份核验失败: %s" % e)
-                return self.ctrl.snapshot()
         if step == "face":
             log("[skip] 三击「立即识别」→ 跳过人脸识别（→ 选房）")
             self.ctrl.on_face(None, 0.99, passed=True,
@@ -832,6 +825,11 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return self._json({"ip": ip, "ssid": ssid, "host": "shiqi.local"})
+            if p == "/api/volume":
+                try:
+                    return self._json(APP.audio.room_volume())
+                except Exception as e:
+                    return self._json({"ok": False, "volume": 0, "error": str(e)})
             if p == "/api/home":
                 st = APP.home.status()
                 g = (st.get("data") or {}).get("gas") or 0
@@ -960,12 +958,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": ok})
             if p == "/api/skip":
                 return self._json(APP._skip_step())
-            if p == "/api/idcard/read":
-                w = getattr(APP, "idcard_web", None)
-                if w is not None:
-                    import threading as _th
-                    _th.Thread(target=w.poll_once, daemon=True, name="idcard-now").start()
-                return self._json(APP.ctrl.snapshot())
             if p == "/api/face":
                 return self._json(self._face())
             if p == "/api/face/review":
@@ -1060,6 +1052,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return self._json(APP.ctrl.cancel())
+            if p == "/api/go-home":
+                # 一键返回首页（任何环节）→ 待机
+                APP.audio.flush()
+                try:
+                    APP._ignore_pending_idcard()
+                except Exception:
+                    pass
+                return self._json(APP.ctrl.go_home())
             if p == "/api/reset":
                 # 完成并返回：只回待机，保留门锁凭证
                 APP.audio.flush()
@@ -1073,6 +1073,17 @@ class Handler(BaseHTTPRequestHandler):
                 g = st.get("data", {}).get("gas") or 0
                 st["alarm"] = bool(g > 2500)
                 return self._json(st)
+            if p == "/api/volume":
+                d = self._body()
+                try:
+                    if "volume" in d:
+                        r = APP.audio.set_room_volume(int(d.get("volume")))
+                    else:
+                        cur = APP.audio.room_volume()
+                        r = APP.audio.set_room_volume(int(cur.get("volume") or 0) + int(d.get("delta") or 0))
+                except Exception as e:
+                    r = {"ok": False, "volume": 0, "error": str(e)}
+                return self._json(r)
             if p == "/api/home/light":
                 d = self._body()
                 if not self._room_device_allowed():

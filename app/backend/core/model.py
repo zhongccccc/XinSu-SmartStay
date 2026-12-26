@@ -835,6 +835,26 @@ class Controller:
                           order_id=None, lock_code=None, face=None, phone=None,
                           sms_status=None, lock_ok=None, pending_kind="", pending_room=None)
 
+    def go_home(self):
+        """一键返回首页：任何环节都直接回到待机（不动门锁/订单，仅清本机这次流程的状态）。"""
+        with self._lk:
+            step = self.state.get("step")
+        if step == "idle":
+            return self.snapshot()
+        self._purge_id_photo()
+        try:
+            self.db.audit("go_home", {"from": step})
+        except Exception:
+            pass
+        log("[ui] 一键返回首页（from %s）" % step)
+        self._say("已返回首页")
+        return self._goto("idle", "欢迎光临，请触摸屏幕开始入住",
+                          guest=None, idno=None, room=None, price=0, card_uid=None,
+                          order_id=None, lock_code=None, face=None, phone=None,
+                          sms_status=None, face_review=False, face_info=None,
+                          face_reason="", pending_kind="", pending_room=None,
+                          lock_ok=None, lock_reason="", total=0, stay=None)
+
     def reset(self):
         """仅回待机，保留门锁凭证（"完成并返回"用）。"""
         with self._lk:

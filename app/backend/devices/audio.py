@@ -195,6 +195,78 @@ class Audio:
                 ok = False
             time.sleep(8 if not ok else 60)
 
+    # ---------- 客房音响音量（2026-12-26） ----------
+    def _sink_id_by_name(self, node_name):
+        """按 node.name 找当前 sink 的数字 id（wpctl 里 id 会变）。"""
+        if not node_name:
+            return None
+        try:
+            out = self._wpctl(["status"]) or ""
+        except Exception:
+            return None
+        in_sinks = False
+        ids = []
+        for line in out.splitlines():
+            if "Sinks:" in line:
+                in_sinks = True
+                continue
+            if in_sinks and ("Sources:" in line or "Sink endpoints" in line):
+                break
+            if not in_sinks:
+                continue
+            m = re.search(r"(\d+)\.\s+(.+)$", line)
+            if m:
+                ids.append(m.group(1))
+        for sid in ids:
+            try:
+                insp = self._wpctl(["inspect", sid]) or ""
+            except Exception:
+                continue
+            m2 = re.search(r'node\.name\s*=\s*"([^"]+)"', insp)
+            if m2 and m2.group(1) == node_name:
+                return sid
+        return None
+
+    def room_volume(self):
+        """客房音响当前音量（0-100）。返回 {"ok","volume","muted"}"""
+        if not self.room_sink:
+            try:
+                self._resolve_sinks()
+            except Exception:
+                pass
+        sid = self._sink_id_by_name(self.room_sink)
+        if not sid:
+            return {"ok": False, "volume": 0, "muted": False}
+        try:
+            out = (self._wpctl(["get-volume", sid]) or "").strip()
+        except Exception:
+            return {"ok": False, "volume": 0, "muted": False}
+        m = re.search(r"Volume:\s*([\d.]+)", out)
+        vol = int(round(float(m.group(1)) * 100)) if m else 0
+        return {"ok": True, "volume": vol, "muted": "[MUTED]" in out}
+
+    def set_room_volume(self, v):
+        """设置客房音响音量 0-100。"""
+        try:
+            v = max(0, min(100, int(round(float(v)))))
+        except Exception:
+            return {"ok": False, "volume": 0}
+        if not self.room_sink:
+            try:
+                self._resolve_sinks()
+            except Exception:
+                pass
+        sid = self._sink_id_by_name(self.room_sink)
+        if not sid:
+            return {"ok": False, "volume": 0}
+        try:
+            self._wpctl(["set-volume", sid, "%.2f" % (v / 100.0)])
+            self.log("[audio] 客房音响音量 -> %d%%" % v)
+        except Exception as e:
+            self.log("[audio] 设置客房音响音量失败: %s" % e)
+            return {"ok": False, "volume": 0}
+        return {"ok": True, "volume": v}
+
     # ---------- TTS ----------
     def wav_path(self, text):
         h = hashlib.md5(text.encode("utf-8")).hexdigest()[:12]

@@ -57,6 +57,8 @@ function showStep(step) {
   // 返回键：待机页没有上级；下发门锁是瞬态步骤，也不显示
   const back = $('#btnBack');
   if (back) back.classList.toggle('hide', step === 'idle' || step === 'issue' || step === 'pending');
+  const homeBtn = $('#btnHome');
+  if (homeBtn) homeBtn.classList.toggle('hide', step === 'idle');   /* 2026-12-26：一键返回首页（各环节都显示） */
 
   const idx = STEP_ORDER.indexOf(step);
   $$('#steps i').forEach((i) => {
@@ -727,6 +729,13 @@ tapBind(document.getElementById('btnBack'), async () => {
   if (__backBusy) return;
   __backBusy = true;
   try { await api('/api/back', {}); } catch (_) {} finally { __backBusy = false; }
+});
+/* 2026-12-26：一键返回首页（在任意环节点击都直接回待机） */
+let __homeBusy = false;
+tapBind(document.getElementById('btnHome'), async () => {
+  if (__homeBusy) return;
+  __homeBusy = true;
+  try { await api('/api/go-home', {}); } catch (_) {} finally { __homeBusy = false; }
 });
 tapBind(document.getElementById('btnStart'), async () => {
   resetRoomGrid(); await api('/api/session/start');
@@ -1738,23 +1747,13 @@ if (/[?&]cosheet=1/.test(location.search)) {
 })();
 
 
-/* ---------- 身份核验页「立即验证」按钮 ---------- */
-(function bindIdentVerify() {
-  const b = document.getElementById('btnVerify');
-  if (!b) return;
-  b.onclick = async () => {
-    try { await api('/api/idcard/read', {}); } catch (_) {}
-    try { toast('正在读卡…'); } catch (_) {}
-  };
-})();
-
-/* ---------- 内部测试：三击「立即验证」/「立即识别」→ 跳过当前环节，直接进入下一步 ---------- */
+/* ---------- 内部测试：三击「立即识别」（人脸页）→ 跳过人脸识别，直接进入选房 ---------- */
 (function bindSkipGesture() {
   let taps = 0, timer = null, busy = false;
   document.addEventListener('pointerdown', (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
-    if (!t.closest('#btnVerify, #btnFace')) return;
+    if (!t.closest('#btnFace')) return;
     taps += 1;
     clearTimeout(timer);
     timer = setTimeout(() => { taps = 0; }, 1200);
