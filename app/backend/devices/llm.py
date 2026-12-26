@@ -131,60 +131,6 @@ class LocalLLM:
             return False
 
     # ---------- 推理 ----------
-    def ask_stream(self, text, history=None, max_tokens=None):
-        """流式推理：逐块 yield 文本，第一个字 1~2 秒就能出来。
-
-        这样即使整段要 20 秒，用户也是一边生成一边看到字。
-        """
-        text = (text or "").strip()
-        if not text:
-            return
-        msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
-        for h in (history or [])[-3:]:
-            if h.get("user"):
-                msgs.append({"role": "user", "content": h["user"]})
-            if h.get("assistant"):
-                msgs.append({"role": "assistant", "content": h["assistant"]})
-        msgs.append({"role": "user", "content": text})
-
-        with self._lock:
-            self._start()
-        body = json.dumps({
-            "messages": msgs,
-            "max_tokens": max_tokens or self.max_tokens,
-            "temperature": self.temperature,
-            "top_p": 0.9,
-            "stream": True,
-        }, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            "http://127.0.0.1:%d/v1/chat/completions" % self.port,
-            data=body, headers={"Content-Type": "application/json"}, method="POST")
-        t0 = time.time()
-        first = None
-        full = ""
-        with urllib.request.urlopen(req, timeout=180) as r:
-            for raw in r:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    break
-                try:
-                    js = json.loads(payload)
-                    piece = js["choices"][0].get("delta", {}).get("content") or ""
-                except Exception:
-                    continue
-                if not piece:
-                    continue
-                if first is None:
-                    first = time.time() - t0
-                full += piece
-                yield piece
-        self.last_ms = int((time.time() - t0) * 1000)
-        self.log("[llm] %s -> %s (首字 %.1fs, 共 %dms)"
-                 % (text[:20], self._clean(full)[:30], first or 0, self.last_ms))
-
     def ask(self, text, history=None, max_tokens=None):
         """返回 (ok, reply)。"""
         text = (text or "").strip()

@@ -726,53 +726,6 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype)
 
     # ---------- GET ----------
-    def _voice_any(self, d):
-        """统一语音入口（一体机语音面板）：
-        先走客房助手指令（灯/风扇/音乐/送物/环境/报修），chat 再交给 ctrl.voice
-        （空调/窗帘/FAQ/寒暄/大模型）。对话不写客房 history；播报走一体机音响。"""
-        text = (d.get("text") or "").strip()
-        rv = getattr(APP, "room_voice", None)
-        if not text or rv is None:
-            return APP.ctrl.voice(text, d.get("room"))
-        _orig_text = text
-        try:
-            _woke, _rest = rv.strip_wake(text)
-            if _woke and _rest:
-                text = _rest          # 去掉「小芯小芯」前缀再处理
-        except Exception:
-            pass
-        _h_before = len(rv.history)
-        rv.last_text = text
-        try:
-            rv._sink_override = ""          # 一体机音响
-        except Exception:
-            pass
-        try:
-            r = rv.handle(text, d.get("room"))
-            if r.get("kind") == "chat":
-                # 大模型问答期间先让常驻监听让出：省 CPU（LLM 更快）、也避免抢麦
-                _rvw = self._pause_room_voice()
-                try:
-                    v = APP.ctrl.voice(text, d.get("room"))
-                finally:
-                    self._resume_room_voice(_rvw)
-                v.setdefault("text", _orig_text)
-                return v
-            mid = "%d-k" % int(time.time() * 1000)
-            return {"id": mid, "text": _orig_text, "reply": r.get("reply", ""),
-                    "action": r.get("action"), "kind": r.get("kind"),
-                    "room": d.get("room") or "8801"}
-        finally:
-            try:
-                del rv._sink_override
-            except Exception:
-                pass
-            try:
-                with rv._lk:
-                    del rv.history[_h_before:]   # 不进客房屏 history
-            except Exception:
-                pass
-
     def _pause_room_voice(self):
         """共享麦克风：让客房常驻唤醒监听先让出麦克风再监听。
         返回 rv 表示稍后要恢复；None 表示本来没在跑（或未启用）。"""
@@ -1120,6 +1073,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(dict(snap, ok=False,
                                            msg="门锁凭证撤销失败，已转前台处理"))
                 return self._json(dict(snap or {}, ok=True))
+            if p == "/api/call-staff":
+                # 呼叫前台（一体机按钮；不走已删除的语音服务）
+                try:
+                    room = ((APP.ctrl.state.get("room") or {}).get("no")
+                            or getattr(APP.ctrl, "_last_room", None) or "大堂")
+                    wid = APP.db.create_workorder(room, "呼叫前台：客人需要工作人员协助", "service")
+                    APP.db.audit("call_staff", {"room": room, "wid": wid})
+                    APP.ctrl._say("已呼叫前台，请稍候")
+                    return self._json({"ok": True, "wid": wid})
+                except Exception as e:
+                    return self._json({"ok": False, "msg": str(e)})
             if p == "/api/back":
                 APP.audio.flush()
                 try:
@@ -1127,21 +1091,6 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return self._json(APP.ctrl.back())
-            if p == "/api/voice":
-                d = self._body()
-                return self._json(self._voice_any(d))
-            # 真正的流式大模型问答：立刻返回 id，内容通过 SSE 逐字推送
-            if p == "/api/chat/stream":
-                d = self._body()
-                return self._json(APP.ctrl.chat_stream(d.get("text", "")))
-            if p == "/api/voice/listen":
-                d = self._body()
-                _secs = float(d.get("seconds") or 4.0)
-                _rv = self._pause_room_voice()
-                try:
-                    return self._json(APP.ctrl.listen(_secs))
-                finally:
-                    self._resume_room_voice(_rv)
             # ---------- 客房语音助手（唤醒词 小芯） ----------
             if p == "/api/assistant/voice":
                 d = self._body()

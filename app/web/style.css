@@ -563,3 +563,10 @@ body.admin .admin-badge{
 
 /* ---------- 待处理页（门锁未授权 / 撤销失败） ---------- */
 .done-icon.warn{background:linear-gradient(135deg,#ffcf6a,#ffb020); color:#3b2600}
+
+/* 2026-12-26：客房屏音量滑动条 */
+.vol-slider{flex:1; min-width:90px; height:22px; margin:0 10px; accent-color:#22d3a6;
+  background:transparent; cursor:pointer; touch-action:none}
+.vol-slider::-webkit-slider-runnable-track{height:6px; border-radius:3px; background:#2b3e63}
+.vol-slider::-webkit-slider-thumb{-webkit-appearance:none; width:18px; height:18px; margin-top:-6px;
+  border-radius:50%; background:#22d3a6; border:2px solid #0b1428}

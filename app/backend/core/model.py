@@ -210,63 +210,6 @@ class Controller:
         except Exception as e:
             log("[camera] 切换取流失败: %s" % e)
 
-    def chat_stream(self, text):
-        """真正的流式大模型问答。
-
-        与 voice() 的区别：不在后端等整段生成完，而是一边生成一边把
-        每个字通过 SSE 推给界面。用户 1~2 秒就能看到第一个字。
-        """
-        text = (text or "").strip()
-        if not text:
-            return {"ok": False, "id": None, "reply": "空问题"}
-        mid = "%d-%d" % (int(time.time() * 1000), random.randint(100, 999))
-
-        # 先查缓存：命中就直接回（本来就是模型产出的答案，只是复用）
-        try:
-            hit = self.db.cache_get(self._cache_key(text))
-        except Exception:
-            hit = None
-        if hit:
-            log("[llm] 命中缓存: %s" % text)
-            BUS.publish("chat_start", {"id": mid, "text": text})
-            BUS.publish("chat_chunk", {"id": mid, "piece": hit})
-            BUS.publish("chat_done", {"id": mid, "reply": hit, "cached": True})
-            self._say(hit)
-            return {"ok": True, "id": mid, "cached": True, "reply": hit}
-
-        if self.llm is None:
-            return {"ok": False, "id": mid, "reply": "大模型未就绪"}
-
-        BUS.publish("chat_start", {"id": mid, "text": text})
-
-        def _work():
-            full = ""
-            t0 = time.time()
-            try:
-                for piece in self.llm.ask_stream(text, self._chat_history):
-                    full += piece
-                    BUS.publish("chat_chunk", {"id": mid, "piece": piece})
-            except Exception as e:
-                log("[llm] 流式失败: %s" % e)
-            reply = self.llm._clean(full) if full else ""
-            if not reply:
-                reply = "这个问题我一时没想好，您换个说法再问我一次？"
-            try:
-                self.db.cache_put(self._cache_key(text), reply)
-            except Exception:
-                pass
-            self._chat_history.append({"user": text, "assistant": reply})
-            self._chat_history[:] = self._chat_history[-4:]
-            BUS.publish("chat_done", {"id": mid, "reply": reply,
-                                      "ms": int((time.time() - t0) * 1000)})
-            try:
-                self._say(reply)
-            except Exception:
-                pass
-
-        threading.Thread(target=_work, daemon=True, name="chat-stream").start()
-        return {"ok": True, "id": mid, "stream": True}
-
     def _say(self, text, sink=None, cut=True):
         if text:
             # 2026-12-26：新提示先清掉还在排队/正在播的旧提示 —— 否则连续几步下来
@@ -987,21 +930,6 @@ class Controller:
         mid = "%d-%d" % (int(time.time() * 1000), random.randint(100, 999))
         BUS.publish("voice", {"id": mid, "text": text, "reply": reply, "room": room, "source": source})
         return {"id": mid, "reply": reply, "action": action, "kind": kind, "room": room}
-
-    def listen(self, seconds=4.0):
-        """按一下说话：麦克风录音 -> whisper 识别 -> 走 voice() 回复。"""
-        if self.asr is None or not self.asr.available():
-            return {"ok": False, "text": "", "reply": "语音识别还没准备好",
-                    "action": None, "kind": "asr"}
-        ok, text = self.asr.listen(seconds)
-        if not ok:
-            return {"ok": False, "text": "", "reply": text, "action": None, "kind": "asr"}
-        r = self.voice(text, (self.state.get("room") or {}).get("no"))
-        r["ok"] = True
-        r["text"] = text
-        return r
-
-
 
     def _ask_llm_bounded(self, text, timeout=10.0, hist=None):
         """调大模型，最多等 timeout 秒；超时返回 (False, None)。

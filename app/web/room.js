@@ -139,9 +139,12 @@
   setInterval(refreshHome, 2500);
 
   /* 2026-12-26：客房音响音量模块 */
-  function paintVol(v) {
+  var volDragging = false;
+  function paintVol(v, fromSlider) {
     var e = document.getElementById('stVol');
     if (e) e.textContent = (Number(v) <= 0 ? '静音' : (Number(v) + '%'));
+    var sl = document.getElementById('volSlider');
+    if (sl && !fromSlider && !volDragging) sl.value = v;
   }
   function refreshVol() {
     return getJSON('/api/volume').then(function (d) {
@@ -150,6 +153,22 @@
   }
   refreshVol();
   setInterval(refreshVol, 3000);
+  /* 2026-12-26：音量滑动条（拖动时实时显示，松手提交） */
+  (function bindVolSlider() {
+    var sl = document.getElementById('volSlider');
+    if (!sl) return;
+    sl.addEventListener('input', function () {
+      volDragging = true;
+      paintVol(parseInt(sl.value, 10) || 0, true);
+    });
+    sl.addEventListener('change', function () {
+      volDragging = false;
+      var v = parseInt(sl.value, 10) || 0;
+      postJSON('/api/volume', { volume: v }).then(function (r) {
+        if (r && r.ok) { paintVol(r.volume); } else { toast('音量调节失败'); }
+      }).catch(function () { toast('音量调节失败'); });
+    });
+  })();
 
   /* ============================================================
      小芯：状态 / 对话记录

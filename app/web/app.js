@@ -172,15 +172,6 @@ function render(state) {
     const bf = $('#btnFace');
     if (bf) { bf.disabled = false; bf.textContent = '立即识别'; window.__faceBusy = false; }
   }
-  // 离开待机页时收起语音服务面板，避免挡住办理流程
-  if (step !== 'idle') {
-    const sheet0 = document.getElementById('serviceSheet');
-    if (sheet0) {
-      sheet0.classList.remove('on', 'kbd-on');
-      const kp0 = document.getElementById('kbdPanel');
-      if (kp0) kp0.classList.remove('on');
-    }
-  }
   LAST_STEP = step;
 }
 
@@ -536,27 +527,6 @@ function renderSms(state) {
 
 document.addEventListener('DOMContentLoaded', () => {
   bindStay();
-  // 语音输入框：点一下就弹统一键盘
-  const say = document.getElementById('sayInput');
-  if (say) {
-    const bind = () => {
-      if (OSK.isOpen() && OSK.title === '输入') return;
-      OSK.open({
-        mode: 'text',
-        title: '输入',
-        value: say.value,
-        max: 80,
-        onChange: (v) => { say.value = v; },
-        onDone: () => {
-          const v = say.value.trim();
-          OSK.close();
-          if (v) { say.value = ''; sendVoice(v); }
-        },
-      });
-    };
-    say.addEventListener('focus', bind);
-    say.addEventListener('pointerdown', bind);
-  }
 });
 
 function renderDevices(d) {
@@ -601,17 +571,6 @@ window.__ES = es;
     try { d = JSON.parse(e.data).data; } catch (_) {}
     flashScan(d.kind);
     toast('已识别 ' + (d.kind === 'rfid' ? '房卡 ' : '条码 ') + d.code);
-    if (d.kind === 'rfid') { addMsg('（读到房卡 ' + d.code + '）', 'bot'); }
-  });
-  es.addEventListener('voice', (e) => {
-    const d = JSON.parse(e.data).data;
-    // 客房屏的对话不显示在一体机的语音面板里（双屏对话分开）
-    if (d.source === 'room') return;
-    addMsgOnce(d.id, d.text, 'me');
-    addMsgOnce(d.id, d.reply, 'bot');
-    // 双屏分工：客房语音对话显示在客房智能屏(/room)上，一体机不再自动弹语音面板
-    // （仍可点右上角「语音服务」手动打开）
-    // openSheet(true);
   });
   es.addEventListener('card_door', (e) => {
     let d = {};
@@ -776,7 +735,7 @@ function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
   const b = document.getElementById('btnCallStaff');
   if (!b) return;
   b.onclick = async () => {
-    await api('/api/voice', { text: '呼叫前台，需要工作人员协助' });
+    try { await api('/api/call-staff', {}); } catch (_) {}
     toast('已呼叫前台，请稍候');
   };
 })();
@@ -925,149 +884,6 @@ $('#camImg').onerror = () => {
   if (STATE && STATE.camera_ok) return;   // 有摄像头时可能是瞬时抖动，不隐藏画面
   $('#camImg').style.display = 'none';
   $('#camFallback').style.display = 'block';
-};
-
-/* ---------- 语音面板 ---------- */
-function openSheet(on) { $('#serviceSheet').classList.toggle('on', on); }
-$('#btnService').onclick = () => openSheet(!$('#serviceSheet').classList.contains('on'));
-$('#btnCloseService').onclick = () => openSheet(false);
-
-function addMsg(text, who) {
-  const c = $('#chat');
-  const d = document.createElement('div');
-  d.className = 'msg ' + who;
-  d.textContent = text;
-  c.appendChild(d);
-  c.scrollTop = c.scrollHeight;
-}
-
-/* 同一条语音消息会从 HTTP 响应和 SSE 推送各来一次，按 id 去重 */
-const MSG_SEEN = new Set();
-function addMsgOnce(id, text, who) {
-  if (!text && text !== 0) return;
-  if (!id) { addMsg(text, who); return; }
-  const key = id + '|' + who;
-  if (MSG_SEEN.has(key)) return;
-  MSG_SEEN.add(key);
-  if (MSG_SEEN.size > 300) MSG_SEEN.clear();
-  addMsg(text, who);
-}
-
-/* ---------- 流式大模型问答 ---------- */
-const STREAM_BUBBLE = {};
-function streamBubble(id) {
-  let el = STREAM_BUBBLE[id];
-  if (el && document.body.contains(el)) return el;
-  const c = $('#chat');
-  el = document.createElement('div');
-  el.className = 'msg bot streaming';
-  c.appendChild(el);
-  c.scrollTop = c.scrollHeight;
-  STREAM_BUBBLE[id] = el;
-  return el;
-}
-(function bindStreamEvents() {
-  const es = window.__ES;
-  if (!es) return;
-  es.addEventListener('chat_start', (e) => {
-    let d = {};
-    try { d = JSON.parse(e.data).data; } catch (_) {}
-    addMsgOnce(d.id, d.text, 'me');
-    streamBubble(d.id).textContent = '';
-  });
-  es.addEventListener('chat_chunk', (e) => {
-    let d = {};
-    try { d = JSON.parse(e.data).data; } catch (_) {}
-    const el = streamBubble(d.id);
-    el.textContent += (d.piece || '');
-    const c = $('#chat');
-    c.scrollTop = c.scrollHeight;
-  });
-  es.addEventListener('chat_done', (e) => {
-    let d = {};
-    try { d = JSON.parse(e.data).data; } catch (_) {}
-    const el = STREAM_BUBBLE[d.id];
-    if (el) { el.classList.remove('streaming'); delete STREAM_BUBBLE[d.id]; }
-  });
-})();
-
-async function sendVoice(text) {
-  if (!text.trim()) return;
-  // 先走规则（开灯/送水等立即执行），没命中规则再走真正的流式大模型
-  const r = await api('/api/voice', { text });
-  // 注意：/api/voice 的 chat 分支已经把答案算好并播报了（reply 非空）。
-  // 再调 /api/chat/stream 会重复问一次大模型 → 重复气泡 + 重复播报；
-  // 只有确实没有应答（reply 为空）时才走流式兜底。
-  if (r && r.kind === 'chat' && !r.cached && !r.reply) {
-    await api('/api/chat/stream', { text });
-    return;
-  }
-  addMsgOnce(r.id, r.text || text, 'me');
-  addMsgOnce(r.id, r.reply || '（无应答）', 'bot');
-}
-$('#btnSend').onclick = () => { const v = $('#sayInput').value; $('#sayInput').value = ''; sendVoice(v); };
-$('#sayInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnSend').click(); });
-
-$$('#quickCmds button').forEach((b) => { b.onclick = () => sendVoice(b.textContent); });
-
-/* 客房助手：点一下听 3 秒，识别里必须含"小芯"才执行 */
-$('#btnRoom').onclick = async () => {
-  const b = $('#btnRoom');
-  if (!b || b.dataset.busy === '1') return;
-  b.dataset.busy = '1';
-  b.classList.add('rec');
-  b.textContent = '🛏 我在听…';
-  const timers = [
-    setTimeout(() => { b.textContent = '🛏 识别中…'; }, 2600),
-    setTimeout(() => { b.textContent = '🛏 处理中…'; }, 5000),
-  ];
-  try {
-    const r = await api('/api/assistant/listen', { seconds: 3, source: 'kiosk' });
-    if (r && r.text) {
-      addMsgOnce((r.id || Date.now()) + '-r', r.text, 'me');
-      addMsgOnce((r.id || Date.now()) + '-ra', r.reply || '（没有听到小芯）', 'bot');
-    } else {
-      addMsg((r && r.reply) || '没听清，请再说一次', 'bot');
-    }
-  } catch (e) {
-    addMsg('客房助手调用失败', 'bot');
-  } finally {
-    timers.forEach(clearTimeout);
-    b.classList.remove('rec');
-    b.textContent = '🛏 小芯';
-    b.dataset.busy = '0';
-  }
-};
-
-/* 麦克风：点一下开始听，说完自动停 -> SenseVoice 识别 -> 大模型回答 */
-$('#btnMic').onclick = async () => {
-  const b = $('#btnMic');
-  if (!b || b.dataset.busy === '1') return;
-  b.dataset.busy = '1';
-  b.classList.add('rec');
-  b.textContent = '🎙 我在听…';
-  // 进度提示：让用户知道机器在干活，避免以为卡死
-  const timers = [
-    setTimeout(() => { b.textContent = '🔍 识别中…'; }, 2200),
-    setTimeout(() => { b.textContent = '🧠 思考中…'; }, 4800),
-    setTimeout(() => { b.textContent = '🔊 正在回复…'; }, 9000),
-  ];
-  try {
-    const r = await api('/api/voice/listen', { seconds: 2 });
-    if (r && r.text) {
-      addMsgOnce(r.id, r.text, 'me');
-      addMsgOnce(r.id, r.reply || '（没听清，请再说一次）', 'bot');
-    } else {
-      addMsg((r && r.reply) || '没听清，请再说一次', 'bot');
-    }
-  } catch (e) {
-    addMsg('语音识别调用失败，请检查麦克风', 'bot');
-  } finally {
-    timers.forEach(clearTimeout);
-    b.classList.remove('rec');
-    b.textContent = '🎙 说话';
-    b.dataset.busy = '0';
-  }
 };
 
 /* ---------- 时钟 ---------- */
@@ -1401,14 +1217,6 @@ if (/[?&]cocode=1/.test(location.search)) {
     });
   } catch (_) { }
 })();
-
-/* 调试：?svc=1 直接打开语音服务面板 */
-if (/[?&]svc=1/.test(location.search)) {
-  setTimeout(() => {
-    const b = document.getElementById('btnService');
-    if (b) b.click();
-  }, 500);
-}
 
 /* 长按 logo 3 秒进入前台模式（现场无法输 URL 时用） */
 (function bindStaffLongPress() {
