@@ -144,7 +144,7 @@ function render(state) {
       if (window.__guardCam) window.__guardCam();
       /* 人脸：不自动通过，必须由用户点「立即识别」 */
       const bf = $('#btnFace');
-      if (bf) { bf.disabled = false; bf.textContent = '立即识别'; }
+      if (bf) { bf.disabled = false; bf.textContent = '立即识别'; window.__faceBusy = false; }
     }
     img.style.display = 'block';
     $('#camFallback').style.display = state.camera_ok === false ? 'block' : 'none';
@@ -168,7 +168,7 @@ function render(state) {
     const img = $('#camImg');
     img.removeAttribute('src');
     const bf = $('#btnFace');
-    if (bf) { bf.disabled = false; bf.textContent = '立即识别'; }
+    if (bf) { bf.disabled = false; bf.textContent = '立即识别'; window.__faceBusy = false; }
   }
   // 离开待机页时收起语音服务面板，避免挡住办理流程
   if (step !== 'idle') {
@@ -736,11 +736,16 @@ $('#btnMockId').onclick = () => api('/api/idcard/mock');
 /* 2026-12-26：付款页的「演示：模拟扫码支付」按钮已删除（正式流程只走扫码器付款码） */
 $('#btnFinish').onclick = async () => { resetRoomGrid(); await api('/api/reset'); };   /* 只回待机，保留门锁凭证 */
 $('#btnFace').onclick = async () => {
-  const b = $('#btnFace'); b.disabled = true; b.textContent = '识别中…';
+  const b = $('#btnFace');
+  /* 2026-12-26：不用 disabled —— 三击「立即识别」跳过时还要能继续收到 pointerdown */
+  if (window.__faceBusy) return;
+  window.__faceBusy = true;
+  b.textContent = '识别中…';
   let done = false;
   const guard = setTimeout(() => {
     if (done) return;
-    b.disabled = false; b.textContent = '开始人脸核验';
+    window.__faceBusy = false;
+    b.textContent = '立即识别';
     toast('摄像头无响应，请重试或联系工作人员');
   }, 12000);
   try {
@@ -749,9 +754,10 @@ $('#btnFace').onclick = async () => {
     toast('网络异常，请重试');
   } finally {
     done = true; clearTimeout(guard);
-    b.disabled = false; b.textContent = '开始人脸核验';
+    window.__faceBusy = false;
+    b.textContent = '立即识别';
   }
-  setTimeout(() => { b.disabled = false; b.textContent = '开始人脸核验'; }, 800);
+  setTimeout(() => { window.__faceBusy = false; b.textContent = '立即识别'; }, 800);
 };
 
 function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
@@ -1732,102 +1738,37 @@ if (/[?&]cosheet=1/.test(location.search)) {
 })();
 
 
-/* ---------- 内部测试：三击底部状态栏的「身份证」或「摄像头」 → 身份证/人脸测试面板 ---------- */
-(function bindTestMode() {
-  let taps = 0, tapTimer = null, pollT = null;
-  const $id = (x) => document.getElementById(x);
-
-  function paint(t) {
-    t = t || {};
-    const st = $id('tpStatus');
-    if (st) st.textContent = t.active ? ('测试中 · 摄像头' + (t.camera_ok ? '已就绪' : '未就绪')) : '';
-    const card = t.card || null;
-    const cEl = $id('tpCard');
-    const cImg = $id('tpCardImg');
-    if (card) {
-      cEl.textContent = card.name + '  ' + card.idno + '  ·  ' +
-        new Date(card.ts * 1000).toTimeString().slice(0, 8);
-      if (card.photo && cImg.dataset.ts !== String(card.ts)) {
-        cImg.src = card.photo; cImg.dataset.ts = String(card.ts);
-      }
-    } else if (cEl) {
-      cEl.textContent = '把身份证放到读卡区…（可反复换卡）';
-    }
-    const fr = t.face;
-    if (fr) {
-      $id('tpFaceRes').textContent = '判定 ' + (fr.decision || '—') +
-        ' · 相似度 ' + Number(fr.score || 0).toFixed(3) +
-        ' · 有效帧 ' + (fr.valid || 0) + '/' + (fr.frames || 0) +
-        ' · 耗时 ' + (fr.ms || 0) + 'ms · ' + (fr.reason || '');
-    }
-  }
-
-  async function pollTest() {
-    try {
-      const r = await fetch('/api/test/state', { cache: 'no-store' });
-      paint(await r.json());
-    } catch (_) {}
-  }
-
-  async function openTest() {
-    const p = $id('testPanel'); if (!p) return;
-    p.classList.add('on');
-    try {
-      await fetch('/api/test/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'both' }) });
-    } catch (_) {}
-    const cam = $id('tpCam');
-    cam.src = '/api/camera/stream?t=' + Date.now();
-    $id('tpCard').textContent = '把身份证放到读卡区…（可反复换卡）';
-    $id('tpFaceRes').textContent = '—';
-    const im = $id('tpCardImg'); im.removeAttribute('src'); im.dataset.ts = '';
-    if (pollT) clearInterval(pollT);
-    pollT = setInterval(pollTest, 700);
-    pollTest();
-  }
-
-  async function closeTest() {
-    const p = $id('testPanel'); if (!p) return;
-    p.classList.remove('on');
-    if (pollT) { clearInterval(pollT); pollT = null; }
-    const cam = $id('tpCam'); if (cam) cam.removeAttribute('src');
-    try {
-      await fetch('/api/test/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    } catch (_) {}
-  }
-
-  /* 三击底栏里的「身份证」或「摄像头」（device 状态项）→ 打开内部测试面板 */
-  document.addEventListener('pointerdown', (ev) => {
-    const el = ev.target && ev.target.closest ? ev.target.closest('.dev') : null;
-    if (!el) return;
-    const txt = (el.textContent || '');
-    if (txt.indexOf('身份证') < 0 && txt.indexOf('摄像头') < 0) return;
-    taps += 1;
-    clearTimeout(tapTimer);
-    tapTimer = setTimeout(() => { taps = 0; }, 1500);
-    if (taps >= 3) {
-      taps = 0;
-      clearTimeout(tapTimer);
-      openTest();
-    }
-  });
-
-  const c = $id('tpClose'); if (c) c.onclick = () => closeTest();
-  const fb = $id('tpFaceBtn');
-  if (fb) fb.onclick = async () => {
-    fb.disabled = true; fb.textContent = '比对中…';
-    try {
-      const r = await fetch('/api/test/face', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frames: 3 }) });
-      const d = await r.json();
-      const res = (d && d.result) || {};
-      $id('tpFaceRes').textContent = '判定 ' + (res.decision || '—') +
-        ' · 相似度 ' + Number(res.score || 0).toFixed(3) +
-        ' · 有效帧 ' + (res.valid || 0) + '/' + (res.frames || 0) +
-        ' · 耗时 ' + (res.ms || 0) + 'ms · ' + (res.reason || '');
-    } catch (_) {
-      $id('tpFaceRes').textContent = '比对请求失败';
-    }
-    fb.disabled = false; fb.textContent = '开始人脸比对';
+/* ---------- 身份核验页「立即验证」按钮 ---------- */
+(function bindIdentVerify() {
+  const b = document.getElementById('btnVerify');
+  if (!b) return;
+  b.onclick = async () => {
+    try { await api('/api/idcard/read', {}); } catch (_) {}
+    try { toast('正在读卡…'); } catch (_) {}
   };
+})();
+
+/* ---------- 内部测试：三击「立即验证」/「立即识别」→ 跳过当前环节，直接进入下一步 ---------- */
+(function bindSkipGesture() {
+  let taps = 0, timer = null, busy = false;
+  document.addEventListener('pointerdown', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (!t.closest('#btnVerify, #btnFace')) return;
+    taps += 1;
+    clearTimeout(timer);
+    timer = setTimeout(() => { taps = 0; }, 1200);
+    if (taps >= 3 && !busy) {
+      taps = 0; clearTimeout(timer);
+      busy = true;
+      (async () => {
+        try {
+          const r = await api('/api/skip', {});
+          if (r && r.step) { try { render(r); } catch (_) {} }
+          toast('已跳过（内部测试）');
+        } catch (_) {
+        } finally { setTimeout(() => { busy = false; }, 800); }
+      })();
+    }
+  }, true);
 })();
