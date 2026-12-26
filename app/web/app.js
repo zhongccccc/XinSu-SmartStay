@@ -7,11 +7,16 @@ let NET = { ip: '', ssid: '', host: 'shiqi.local' };
 let LAST_STEP = null;
 let IDLE_TIMER = null;
 
-/* ---------- 自适应缩放：固定 800x480 舞台 ---------- */
+/* ---------- 自适应缩放：固定 800x480 舞台 ----------
+   2026-12-26：改用 CSS zoom 做“原生放大”，不再用 transform scale。
+   · transform scale + will-change → 按 800×480 栅格化再放大 2.25× → 大字发虚（“像素差”）；
+   · transform scale 不带 will-change → 每次改动按 1920 重栅格化 → 卡。
+   zoom 把布局本身变成 1800×1080，再配合 will-change:transform 缓存合成层 → 清晰且流畅。 */
 function fit() {
   const s = Math.min(window.innerWidth / 800, window.innerHeight / 480);
   const st = $('#stage');
-  st.style.transform = `translate(-50%,-50%) scale(${s})`;
+  st.style.zoom = s;
+  st.style.transform = 'translate(-50%,-50%)';
 }
 window.addEventListener('resize', fit);
 

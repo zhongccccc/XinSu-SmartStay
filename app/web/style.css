@@ -12,11 +12,10 @@ body{display:flex;align-items:center;justify-content:center}
   transform-origin:center center;
   background:radial-gradient(880px 520px at 18% 0%,#16224a 0%,var(--bg) 55%,#05070f 100%);
   display:flex;flex-direction:column;overflow:hidden;
-  /* 2026-12-26：去掉 will-change:transform。
-     它会让 Chromium 把 800×480 舞台按 1× 栅格化、再用 transform scale(2.25) 放大
-     → 1920 大屏文字发虚（“像素变差”）。去掉后按 2.25× 原生栅格化 → 清晰；
-     去 backdrop-filter / 不透明遮罩后键盘本来就快了（实测 8 键 median ~18ms，
-     仅首键 0.3–0.5s 重栅格）。 */
+  /* 2026-12-26：fit() 改用 CSS zoom（布局原生 1800×1080），这里恢复 will-change:transform
+     把舞台缓存成合成层（transform 只剩 translate，不再放大）→ 文字清晰 + 交互不卡。
+     （若改回 transform scale，则 will-change 会让 800×480 被放大发虚。） */
+  will-change:transform;
 }
 
 /* 顶栏 */
