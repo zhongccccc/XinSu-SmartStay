@@ -118,7 +118,9 @@ def main():
     add_order(db)
     st = make_app(db, temp=28.5)
     st._on_pir_enter()
-    check("C1 28.5℃ 风扇关 → 给建议", any("有点热" in n[1] for n in st.room_voice.notes), st.room_voice.notes)
+    check("C1 28.5℃ 风扇关 → 自动开风扇 30 档 + 回话",
+          st.home.data["fan"] == 30 and any("有点热" in n[1] for n in st.room_voice.notes),
+          "fan=%s notes=%s" % (st.home.data["fan"], st.room_voice.notes))
     check("C2 审计 enter_temp", '"kind": "enter_temp"' in last_audit(db, "linkage") and '"temp": 28.5' in last_audit(db, "linkage"))
     n1 = len(st.room_voice.notes)
     st._on_pir_enter()

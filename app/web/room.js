@@ -317,7 +317,7 @@
     if (act === 'light-on' || act === 'light-off') {
       BUSY = true;
       postJSON('/api/home/light', { on: act === 'light-on' }).then(function (r) {
-        toast(r && r.ok ? (act === 'light-on' ? '灯已打开' : '灯已关闭') : '灯控失败');
+        toast(r && r.ok ? (act === 'light-on' ? '灯已打开' : '灯已关闭') : ((r && r.msg) || '灯控失败'));
         setTimeout(refreshHome, 500);
       }).catch(function () { toast('灯控失败'); })
         .then(function () { setTimeout(function () { BUSY = false; }, 500); });
@@ -327,7 +327,7 @@
       var duty = parseInt(act.slice(4), 10) || 0;
       BUSY = true;
       postJSON('/api/home/fan', { duty: duty }).then(function (r) {
-        toast(r && r.ok ? (duty ? ('风扇调到 ' + duty + ' 档') : '风扇已关') : '风扇控制失败');
+        toast(r && r.ok ? (duty ? ('风扇调到 ' + duty + ' 档') : '风扇已关') : ((r && r.msg) || '风扇控制失败'));
         setTimeout(refreshHome, 500);
       }).catch(function () { toast('风扇控制失败'); })
         .then(function () { setTimeout(function () { BUSY = false; }, 500); });

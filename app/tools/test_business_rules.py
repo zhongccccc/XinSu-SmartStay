@@ -158,6 +158,14 @@ def main():
     check("A3.5 未发送开门码短信", (oo[0].get("sms_status") or "") == "", oo[0].get("sms_status"))
     check("A3.6 房间仍被占用（不可再售）",
           any(r["no"] == "8801" and r["occupied"] for r in ctrl.snapshot()["rooms"]))
+    # 前台管理员按房间退房（门锁恢复/人工处理后）应能释放这个 pending 房间
+    ctrl.checkout("8801")
+    oo = [dict(r) for r in orders(db)]
+    check("A3.7 前台按房间退房可释放 pending 订单",
+          ctrl.state["step"] == "idle" and oo[0]["status"] == "checkedout",
+          "%s / %s" % (ctrl.state["step"], oo[0]["status"]))
+    check("A3.8 释放后房间可再售",
+          not any(r["no"] == "8801" and r["occupied"] for r in ctrl.snapshot()["rooms"]))
 
     print("=== A4 退房撤销失败 → 待处理 / 房间仍占用；重试成功才关单 ===")
     ctrl, db, lock, audio = new_ctrl()
@@ -243,6 +251,45 @@ def main():
     check("B6 复合指令（然后）：都执行", home.data["light"] == 1 and home.data["fan"] > 0,
           "light=%s fan=%s" % (home.data["light"], home.data["fan"]))
 
+    # —— 连读（无标点/无连接词）的复合指令：ASR 常识别成「关灯开风扇」——
+    home.data.update({"light": 1, "fan": 0})
+    rep, act, kind = ask("关灯开风扇")
+    check("B6a 连读『关灯开风扇』灯+风扇都执行", home.data["light"] == 0 and home.data["fan"] > 0,
+          "light=%s fan=%s reply=%s" % (home.data["light"], home.data["fan"], rep))
+
+    home.data.update({"light": 0, "fan": 40})
+    rep, act, kind = ask("开灯关风扇")
+    check("B6b 连读『开灯关风扇』灯+风扇都执行", home.data["light"] == 1 and home.data["fan"] == 0,
+          "light=%s fan=%s reply=%s" % (home.data["light"], home.data["fan"], rep))
+
+    home.data.update({"light": 1, "fan": 40})
+    rep, act, kind = ask("关风扇关灯")
+    check("B6c 连读『关风扇关灯』都执行", home.data["light"] == 0 and home.data["fan"] == 0,
+          "light=%s fan=%s reply=%s" % (home.data["light"], home.data["fan"], rep))
+
+    home.data.update({"light": 1, "fan": 0})
+    rep, act, kind = ask("关灯和开风扇")
+    check("B6d 连接词『和』：都执行", home.data["light"] == 0 and home.data["fan"] > 0,
+          "light=%s fan=%s" % (home.data["light"], home.data["fan"]))
+
+    home.data.update({"light": 1, "fan": 40})
+    rep, act, kind = ask("关灯")
+    check("B6e 单指令『关灯』仍正常", home.data["light"] == 0 and home.data["fan"] == 40,
+          "light=%s fan=%s" % (home.data["light"], home.data["fan"]))
+
+    # ASR 丢字后的残句：不能静默只做一半，至少要说“灯没听清”
+    home.data.update({"light": 1, "fan": 0})
+    rep, act, kind = ask("灯在开风扇")
+    check("B6f 残句『灯在开风扇』：风扇开 + 提示灯没听清",
+          home.data["fan"] > 0 and "没听清" in rep and "灯" in rep,
+          "light=%s fan=%s reply=%s" % (home.data["light"], home.data["fan"], rep))
+
+    home.data.update({"light": 1, "fan": 40})
+    rep, act, kind = ask("灯关风扇")
+    check("B6g 残句『灯关风扇』：风扇关 + 提示灯没听清",
+          home.data["fan"] == 0 and "没听清" in rep,
+          "light=%s fan=%s reply=%s" % (home.data["light"], home.data["fan"], rep))
+
     rep, act, kind = ask("送两瓶水")
     wo = db._conn.execute("SELECT * FROM workorders ORDER BY id DESC LIMIT 1").fetchone()
     check("B7 送物绑定当前在住订单房间", wo and wo["room"] == "8801" and wo["text"].startswith("配送"),
@@ -253,6 +300,12 @@ def main():
     ctrl.checkout("8801")
     rep, act, kind = ask("送两瓶水")
     check("B8 退房后送物被拒（语音服务权限结束）", "没有在住订单" in rep, rep)
+    home.data.update({"light": 0, "fan": 0})
+    rep, act, kind = ask("开灯")
+    check("B8a 退房后语音开灯被拒（房间设备权限结束）",
+          home.data["light"] == 0 and "已退房" in rep, rep)
+    rep, act, kind = ask("回房模式")
+    check("B8b 退房后语音场景被拒", home.data["light"] == 0 and "已退房" in rep, rep)
 
     print("=== C 联动：有点热（温度 + 档位）===")
     ctrl, db, lock, audio = new_ctrl()
@@ -270,6 +323,16 @@ def main():
     home.data.update({"temp": 26.0, "fan": 0})
     r_X = rv2.handle("有点热"); rep = r_X.get("reply", "")
     check("C3 室温 26 风扇关 → 开 30 档", home.data["fan"] == 30, "fan=%s" % home.data["fan"])
+
+    print("=== D 回房模式风扇随温度（26℃ 阈值）===")
+    home.data.update({"temp": 22.0, "fan": 0, "light": 0})
+    r_X = rv2.apply_scene("welcome")
+    check("D1 22℃ 回房 → 不开风扇（只开灯）", home.data["fan"] == 0 and home.data["light"] == 1,
+          "fan=%s light=%s reply=%s" % (home.data["fan"], home.data["light"], r_X.get("reply")))
+    home.data.update({"temp": 27.0, "fan": 0, "light": 0})
+    r_X = rv2.apply_scene("welcome")
+    check("D2 27℃ 回房 → 风扇 30 档", home.data["fan"] == 30 and home.data["light"] == 1,
+          "fan=%s light=%s reply=%s" % (home.data["fan"], home.data["light"], r_X.get("reply")))
 
     print()
     bad = [n for n, ok in RESULTS if not ok]

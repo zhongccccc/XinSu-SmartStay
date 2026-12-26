@@ -185,7 +185,20 @@ class RoomVoice:
         music = None
         if key == "welcome":
             light_on, fan, music = True, 30, "02"
-            reply = "欢迎回来！已为您开灯、风扇低档，并播放轻快晨光"
+            # 2026-12-26：风扇随温度 —— 26℃ 以下回房不开风扇
+            _temp = None
+            try:
+                if self.home is not None:
+                    _temp = (self.home.data or {}).get("temp")
+            except Exception:
+                _temp = None
+            if _temp is not None and float(_temp) < 26.0:
+                fan = 0
+                reply = "欢迎回来！室温 %.1f 度很舒适，已为您开灯并播放轻快晨光" % float(_temp)
+            elif _temp is not None:
+                reply = "欢迎回来！室温 %.1f 度，已为您开灯、风扇低档，并播放轻快晨光" % float(_temp)
+            else:
+                reply = "欢迎回来！已为您开灯、风扇低档，并播放轻快晨光"
         elif key == "read":
             light_on, fan, music = True, 60, "01"
             reply = "阅读模式：灯已打开、风扇中档，为您播放舒缓钢琴"
@@ -360,6 +373,9 @@ class RoomVoice:
         # 3) 场景
         _sk = self.detect_scene(t0)
         if _sk:
+            if self.ctrl is not None and not self._bound_room():
+                return self._ret("已退房／未入住：房间设备已停用，请先办理入住",
+                                 "设备未授权", "场景", False)
             r = self.apply_scene(_sk)
             return self._ret(r["reply"], r["action"], "场景", r["ok"], duck=r["duck"])
         self.scene_key = ""
@@ -373,6 +389,16 @@ class RoomVoice:
             return {"reply": "", "action": None, "kind": "empty"}
         room = room or "8801"
         _q = self._is_question(t)      # 问句：不触发 灯/风扇/送物/报修 这类“动作”
+
+        # 2026-12-26：退房成功 → 语音服务权限结束（设备控制也停用）
+        if not _q and self.ctrl is not None and not self._bound_room():
+            _dev = any(rx.search(t) for rx in (
+                LIGHT_ON_RE, LIGHT_OFF_RE, FAN_ON_RE, FAN_OFF_RE, FAN_UP_RE, FAN_DOWN_RE,
+                MUSIC_PLAY_RE, MUSIC_STOP_RE, MUSIC_PAUSE_RE, MUSIC_RESUME_RE, MUSIC_NEXT_RE,
+                MUSIC_MOOD_RE, SONG_REQ_RE, VOL_UP_RE, VOL_DOWN_RE))
+            if _dev:
+                return self._ret("已退房／未入住：房间设备已停用，请先办理入住",
+                                 "设备未授权", "设备", False)
 
         # --- 音乐 ---
         if self.music is not None:
