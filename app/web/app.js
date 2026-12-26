@@ -737,7 +737,7 @@ tapBind(document.getElementById('btnStart'), async () => {
 });
 
 $('#btnMockId').onclick = () => api('/api/idcard/mock');
-$('#btnMockPay').onclick = () => api('/api/pay', { code: 'MOCKPAY' + Date.now() });
+/* 2026-12-26：付款页的「演示：模拟扫码支付」按钮已删除（正式流程只走扫码器付款码） */
 $('#btnFinish').onclick = async () => { resetRoomGrid(); await api('/api/reset'); };   /* 只回待机，保留门锁凭证 */
 $('#btnFace').onclick = async () => {
   const b = $('#btnFace'); b.disabled = true; b.textContent = '识别中…';
