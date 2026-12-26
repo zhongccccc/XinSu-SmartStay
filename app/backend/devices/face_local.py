@@ -10,6 +10,10 @@
 from __future__ import annotations
 
 import os
+import pickle
+import select
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +23,101 @@ import numpy as np
 
 def scores_ok(errs):
     return False
+
+
+class FaceWorkerClient:
+    """与 face_worker.py 子进程通讯（4 字节大端长度 + pickle）。
+
+    人脸核验放到独立进程：320 YuNet 检测 + SpacemiT EP 加速的特征提取（避免 spacemit_ort
+    在语音主进程里全局改写 onnxruntime、以及 EP 独占 AI core 影响 ASR）。
+    """
+
+    def __init__(self, home, log=print):
+        self.home = home
+        self.log = log
+        self.proc = None
+        self.lock = threading.RLock()
+        self.worker_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        "face_worker.py")
+        self.log_path = os.path.join(
+            os.environ.get("ZHIKONG_HOME", "/opt/zhikong"), "logs", "face_worker.log")
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, timeout=300):
+        if self.alive():
+            return True
+        env = dict(os.environ)
+        env.setdefault("ZHIKONG_FACE_HOME", self.home)
+        try:
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+        except Exception:
+            pass
+        try:
+            logf = open(self.log_path, "ab", buffering=0)
+        except Exception:
+            logf = subprocess.DEVNULL
+        self.proc = subprocess.Popen(
+            [sys.executable, self.worker_path],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=logf,
+            bufsize=0, env=env, close_fds=True)
+        self._logf = logf
+        try:
+            r = self.request({"op": "warmup"}, timeout=timeout, _no_start=True)
+            self.log("[face] worker 就绪: ep=%s 模型加载 %.2fs"
+                     % (r.get("ep"), r.get("load_s") or 0))
+            return True
+        except Exception:
+            self.kill()
+            raise
+
+    def _read_exact(self, n, deadline):
+        buf = b""
+        while len(buf) < n:
+            rem = deadline - time.time()
+            if rem <= 0:
+                raise TimeoutError("face worker timeout")
+            r, _, _ = select.select([self.proc.stdout], [], [], rem)
+            if not r:
+                raise TimeoutError("face worker timeout")
+            chunk = os.read(self.proc.stdout.fileno(), n - len(buf))
+            if not chunk:
+                raise EOFError("face worker closed")
+            buf += chunk
+        return buf
+
+    def _roundtrip(self, obj, timeout=180):
+        payload = pickle.dumps(obj, protocol=4)
+        self.proc.stdin.write(struct.pack(">I", len(payload)))
+        self.proc.stdin.write(payload)
+        self.proc.stdin.flush()
+        hdr = self._read_exact(4, time.time() + timeout)
+        n = struct.unpack(">I", hdr)[0]
+        body = self._read_exact(n, time.time() + timeout)
+        return pickle.loads(body)
+
+    def request(self, obj, timeout=180, _no_start=False):
+        with self.lock:
+            if not self.alive():
+                if _no_start:
+                    raise RuntimeError("worker not running")
+                self.start()
+            return self._roundtrip(obj, timeout)
+
+    def kill(self):
+        p = self.proc
+        self.proc = None
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    p.kill()
+            except Exception:
+                pass
+            try:
+                p.wait(timeout=3)
+            except Exception:
+                pass
 
 
 class LocalFaceVerifier:
@@ -32,6 +131,65 @@ class LocalFaceVerifier:
         self._loaded = False
         self._id_cache = {}          # path -> (embedding, 时间戳)
         self._id_lock = threading.Lock()
+        # 独立 worker 进程（320 检测 + SpacemiT EP 特征）；不可用时回退进程内
+        self._worker = None
+        self._worker_bad_until = 0.0
+        self._wlock = threading.Lock()
+        try:
+            import atexit
+            atexit.register(self._kill_worker)
+        except Exception:
+            pass
+
+    # ---------- worker 进程 ----------
+    def _worker_wanted(self):
+        v = os.environ.get("ZHIKONG_FACE_WORKER", "1").strip().lower()
+        if v in ("0", "false", "off", "no"):
+            return False
+        return os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                           "face_worker.py"))
+
+    def _kill_worker(self):
+        w = self._worker
+        self._worker = None
+        if w is not None:
+            try:
+                w.kill()
+            except Exception:
+                pass
+
+    def _ensure_worker(self):
+        with self._wlock:
+            if self._worker is not None and self._worker.alive():
+                return self._worker
+            if self._worker is not None:
+                try:
+                    self._worker.kill()
+                except Exception:
+                    pass
+                self._worker = None
+            if time.time() < self._worker_bad_until:
+                return None
+            try:
+                w = FaceWorkerClient(self.home, self.log)
+                w.start()
+                self._worker = w
+                return w
+            except Exception as e:
+                self.log("[face] worker 启动失败（回退进程内）: %s: %s"
+                         % (type(e).__name__, e))
+                self._worker_bad_until = time.time() + 60
+                self._worker = None
+                return None
+
+    def worker_status(self):
+        w = self._worker
+        if w is not None and w.alive():
+            try:
+                return w.request({"op": "status"}, timeout=10)
+            except Exception:
+                return {"ok": False}
+        return {"ok": False, "wanted": self._worker_wanted()}
 
     # ---------- 就绪判断 ----------
     def available(self):
@@ -98,9 +256,37 @@ class LocalFaceVerifier:
     def precompute_id(self, id_path, key=None):
         """后台预热（刷卡后调用）。"""
         import threading as _t
-        _t.Thread(target=self.embed_id, args=(id_path,), kwargs={'key': key}, daemon=True).start()
+
+        def _run():
+            try:
+                if self._worker_wanted():
+                    w = self._ensure_worker()
+                    if w is not None:
+                        w.request({"op": "precompute", "id_path": id_path, "key": key},
+                                  timeout=180)
+                        return
+                self.embed_id(id_path, key=key)
+            except Exception as e:
+                self.log("[face] 预计算证件照特征失败: %s: %s" % (type(e).__name__, e))
+
+        _t.Thread(target=_run, daemon=True).start()
 
     def verify(self, id_bgr, live_frames, id_path=None, id_key=None):
+        # 优先走独立 worker 进程（320 YuNet + SpacemiT EP），失败回退进程内
+        if self._worker_wanted():
+            w = self._ensure_worker()
+            if w is not None:
+                try:
+                    r = w.request({"op": "verify", "frames": live_frames,
+                                   "id_path": id_path, "id_key": id_key,
+                                   "id_bgr": id_bgr}, timeout=180)
+                    if isinstance(r, dict) and r.get("decision"):
+                        return r
+                    self.log("[face] worker 返回异常: %r" % (r,))
+                except Exception as e:
+                    self.log("[face] worker 调用失败，回退进程内: %s: %s"
+                             % (type(e).__name__, e))
+                    self._kill_worker()
         v = self._load()
         if v is None:
             return {"ok": False, "decision": "error", "score": 0.0,
@@ -175,6 +361,8 @@ class LocalFaceVerifier:
         """启动时预热，避免第一次核验卡住。"""
         if not self.available():
             return False
+        if self._worker_wanted() and self._ensure_worker() is not None:
+            return True          # worker 已加载模型并预热
         v = self._load()
         if v is None:
             return False

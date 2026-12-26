@@ -6,7 +6,9 @@
 models:
   # 检测器：yunet（推荐，框 + 5 关键点都可靠）| yolov5face（官方 INT8，框准，关键点在本导出里不可用）
   detector: yunet_ort      # K1 上 OpenCV 4.6 无法加载 YuNet，改用 ORT 推理
-  yunet: models/face_detection_yunet_2023mar.onnx
+  # A 项：320 输入版 YuNet（由 640 版改输入/输出声明而来，图内 Reshape/Resize 动态）
+  # yunet 640 原版备份：models/face_detection_yunet_2023mar.onnx
+  yunet: models/face_detection_yunet_2023mar_320.onnx
   yolov5face: models/yolov5n-face_320_cut.q.onnx
   # 默认用 MobileFaceNet（1.2 MB，快）。
   # 备选：models/w600k_r50.q.onnx（43 MB，512 维）——实测在暗光/低质量抓拍上

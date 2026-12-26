@@ -887,6 +887,39 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._face())
             if p == "/api/face/review":
                 return self._json(self._face_review())
+            if p == "/api/face/bench":
+                # 调试/压测：用固定图片跑 N 次完整 verify（走真实 worker 路径），返回逐次耗时。
+                # 用法: POST {"n":5,"idphoto":"...","livefiles":["a.jpg",...],"key":"bench"}
+                d = self._body()
+                try:
+                    import cv2 as _cv
+                    import time as _t
+                    idp = d.get("idphoto") or "/opt/zhikong/face/samples/id_photo_sample.png"
+                    fps = d.get("livefiles") or (["/tmp/face_val/live_sim.jpg"] * 3)
+                    frames = [_cv.imread(x) for x in fps]
+                    frames = [f for f in frames if f is not None][:5]
+                    idb = _cv.imread(idp)
+                    n = max(1, min(int(d.get("n") or 5), 20))
+                    key = d.get("key") or "bench"
+                    # 不计时的预热：相当于「刷卡后预计算证件照特征 + 首次 worker 调用」
+                    try:
+                        APP.face.precompute_id(idp, key=key)
+                        _t.sleep(1.5)
+                        APP.face.verify(idb, frames, id_path=idp, id_key=key)
+                    except Exception:
+                        pass
+                    res = []
+                    for _i in range(n):
+                        t0 = _t.time()
+                        r = APP.face.verify(idb, frames, id_path=idp, id_key=key)
+                        res.append({"wall_ms": round((_t.time() - t0) * 1000),
+                                    "ms": r.get("ms"), "decision": r.get("decision"),
+                                    "score": r.get("score"), "valid": r.get("valid"),
+                                    "frames": r.get("frames"), "latency": r.get("latency"),
+                                    "id_cached": r.get("id_cached"), "ep": r.get("ep")})
+                    return self._json({"ok": True, "n": n, "runs": res})
+                except Exception as e:
+                    return self._json({"ok": False, "err": "%s: %s" % (type(e).__name__, e)})
             if p.startswith("/api/room/"):
                 no = p.rsplit("/", 1)[-1]
                 return self._json(APP.ctrl.choose_room(no))
