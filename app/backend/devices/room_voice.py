@@ -33,7 +33,7 @@ MUSIC_RESUME_RE = re.compile(r'(继续|接着放|接着播|恢复播放)')
 MUSIC_NEXT_RE = re.compile(r'(下一首|换一首|换首歌|下首)')
 VOL_UP_RE = re.compile(r'(声音|音量|大声).{0,3}(大|高)|大点声|大声点|太小声')
 VOL_DOWN_RE = re.compile(r'(声音|音量).{0,3}(小|低)|小点声|小声点')
-ENV_ALL_RE = re.compile(r'环境.{0,3}(怎么样|如何|情况|数据)|温湿度|房间状态')
+ENV_ALL_RE = re.compile(r'环境.{0,3}(怎么样|如何|情况|数据)|温湿度|房间状态|房间情况|屋里情况|室内环境|室内情况|房间怎么样|屋里怎么样')
 TEMP_RE = re.compile(r'(温度|室温|多少度|几度|冷不冷|热不热|多少℃)')
 HUM_RE = re.compile(r'(湿度|潮不潮|干不干|潮湿度)')
 LUX_RE = re.compile(r'(光照|光线|亮度|多亮|亮不亮|暗不暗|采光)')
@@ -68,7 +68,8 @@ FAN_MAX = 99
 class RoomVoice:
     def __init__(self, ctrl=None, asr=None, audio=None, home=None, db=None,
                  music=None, log=print,
-                 wake_words=("小芯", "小新", "小心", "小欣")):
+                 wake_words=("小芯", "小新", "小心", "小欣", "小星", "小兴",
+                             "小信", "小馨", "小辛", "小鑫", "晓芯", "晓新")):
         self.ctrl = ctrl
         self.asr = asr
         self.audio = audio
@@ -98,7 +99,7 @@ class RoomVoice:
         注意"小芯小芯"这种重复喊法：去掉第一个之后剩下的还是唤醒词，
         要一并去掉，否则会被当成指令去问大模型。
         """
-        t = (text or "").strip()
+        t = re.sub(r"\s+", "", text or "").strip()   # 2026-12-26：ASR 偶发“小 芯 小 芯”也要能认
         woke = False
         # 只在句子开头附近找唤醒词：整段对话里偶然出现"小心"不算
         head = t[:8]
@@ -146,19 +147,28 @@ class RoomVoice:
         t = _n(text)
         if not t:
             return False
+        # 2026-12-26：带唤醒词的肯定是用户在叫小芯 → 不能当回声
+        try:
+            if self.strip_wake(text)[0]:
+                return False
+        except Exception:
+            pass
         now = time.time()
         try:
             import difflib
             cand = list(self._spoken[-6:]) + list(getattr(self.audio, "_recent_said", [])[-12:])
             for ts, r in cand:
-                if now - ts > 25:
+                # 2026-12-26：只信 12 秒内（原来 25s 太宽，用户复述问题会被误杀）
+                if now - ts > 12:
                     continue
                 rr = _n(r)
                 if not rr:
                     continue
-                if t in rr or rr in t:
+                if t == rr:
                     return True
-                if difflib.SequenceMatcher(None, t, rr).ratio() > 0.52:
+                if difflib.SequenceMatcher(None, t, rr).ratio() > 0.78:
+                    return True
+                if len(t) >= 6 and (t in rr or rr in t):
                     return True
         except Exception:
             pass
@@ -474,8 +484,9 @@ class RoomVoice:
                 return self._ret("音量调到 %d%%" % v, "调小音量", "音乐", True, speak=False)
             if MUSIC_STOP_RE.search(t):
                 ok, msg = self.music.stop()
-                return self._ret("音乐已经关掉了" if ok else "现在没有在放音乐",
-                                 "停止音乐", "音乐", ok, duck=False, speak=False)
+                # 2026-12-26：关音乐要出声说一句（原来 speak=False 静默关闭）
+                return self._ret("好的，音乐已关闭" if ok else "现在没有在放音乐",
+                                 "停止音乐", "音乐", ok, duck=False, speak=True)
             if MUSIC_PAUSE_RE.search(t) and self.music.busy():
                 ok, msg = self.music.pause()
                 return self._ret("音乐已暂停", "暂停音乐", "音乐", ok, duck=False, speak=False)
@@ -523,13 +534,15 @@ class RoomVoice:
         if self.home is not None:
             dt = self.home.data or {}
 
-            def _num(k, dflt=None):
-                v = dt.get(k)
-                return dflt if v is None else v
-
-            if ENV_ALL_RE.search(t):
+            # 2026-12-26：一次问了几个就答几个（“温度湿度怎么样”原来只答温度）
+            _ask_t = bool(TEMP_RE.search(t))
+            _ask_h = bool(HUM_RE.search(t))
+            _ask_l = bool(LUX_RE.search(t))
+            _ask_g = bool(GAS_RE.search(t))
+            _ask_all = bool(ENV_ALL_RE.search(t)) or (sum([_ask_t, _ask_h, _ask_l]) >= 2)
+            if _ask_all:
                 tp, hu, lx = dt.get("temp"), dt.get("hum"), dt.get("lux")
-                if tp is None and hu is None:
+                if tp is None and hu is None and lx is None:
                     return self._ret("暂时读不到房间环境数据", "查环境", "环境", False)
                 parts = []
                 if tp is not None:
@@ -539,21 +552,21 @@ class RoomVoice:
                 if lx is not None:
                     parts.append("光照 %d" % int(lx))
                 return self._ret("房间现在 " + "，".join(parts), "查环境", "环境", True)
-            if TEMP_RE.search(t):
+            if _ask_t:
                 tp = dt.get("temp")
                 if tp is None:
                     return self._ret("温度暂时读不到", "查温度", "环境", False)
                 v = float(tp)
                 hint = "，偏热" if v >= 28 else ("，偏凉" if v <= 18 else "，很舒适")
                 return self._ret("现在温度 %.1f 度%s" % (v, hint), "查温度", "环境", True)
-            if HUM_RE.search(t):
+            if _ask_h:
                 hu = dt.get("hum")
                 if hu is None:
                     return self._ret("湿度暂时读不到", "查湿度", "环境", False)
                 v = float(hu)
                 hint = "，比较潮湿" if v >= 70 else ("，有点干" if v <= 30 else "，很舒适")
                 return self._ret("现在湿度 %.0f%%%s" % (v, hint), "查湿度", "环境", True)
-            if LUX_RE.search(t):
+            if _ask_l:
                 lx = dt.get("lux")
                 if lx is None:
                     return self._ret("光照暂时读不到", "查光照", "环境", False)
@@ -565,7 +578,7 @@ class RoomVoice:
                 else:
                     hint = "，光线很亮"
                 return self._ret("现在光照 %d%s" % (v, hint), "查光照", "环境", True)
-            if GAS_RE.search(t):
+            if _ask_g:
                 g = dt.get("gas")
                 if g is None:
                     return self._ret("燃气读数暂时读不到", "查燃气", "环境", False)
@@ -777,8 +790,9 @@ class RoomVoice:
                 if not (self.asr and self.asr.available()[0]):
                     time.sleep(2)
                     continue
-                # 播报期间和播报后 2.5 秒不收音，否则会听自己的声音
-                if time.time() - self._last_reply_ts < 2.5:
+                # 播报期间和播报后短暂不收音，否则会听自己的声音
+                # （2026-12-26：2.5s → 1.5s —— 播完太久不听，用户马上喊小芯会漏）
+                if time.time() - self._last_reply_ts < 1.5:
                     time.sleep(0.5)
                     continue
                 if getattr(self.audio, 'playing', None):

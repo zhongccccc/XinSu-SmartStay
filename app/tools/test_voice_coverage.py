@@ -200,6 +200,7 @@ SMALLTALK = ["你好", "您好", "谢谢", "你是谁", "你叫什么名字", "�
 FAN_GEAR = ["风扇调到低档", "风扇低档", "风扇中档", "风扇高档", "把风扇开到低档", "风扇调中档"]
 BOTH = ["把灯和风扇都关掉", "灯和风扇都打开", "把灯和风扇都关了", "灯和风扇一起关掉"]
 SERVICE_REQ = ["可以送水吗", "能不能送双拖鞋", "能帮我送瓶水吗", "麻烦送个牙刷"]
+COMBINED = ["温度湿度怎么样", "现在温湿度怎么样", "温度湿度光照怎么样", "湿度温度多少", "温度和湿度怎么样"]
 
 CASES = []
 
@@ -299,6 +300,25 @@ def main():
         r = rv.handle(u)
         n1 = len(db._conn.execute("SELECT * FROM workorders").fetchall())
         run_case("service_req", u, n1 > n0, "wo+%d reply=%r" % (n1 - n0, r.get("reply", "")[:30]))
+    for u in COMBINED:
+        r = rv.handle(u)
+        rep = r.get("reply", "")
+        run_case("combined_query", u, r.get("kind") == "环境" and "温度" in rep and "湿度" in rep,
+                 "kind=%s reply=%r" % (r.get("kind"), rep[:60]))
+    # 关音乐要播报
+    music._playing = True
+    rep_stop = rv.handle("关音乐").get("reply", "")
+    run_case("music_stop_speak", "关音乐（要播报）", ("音乐已关闭" in rep_stop), "reply=%r" % rep_stop)
+    # 回声过滤：用户复述环境问题 ≠ 回声
+    import time as _t
+    rv._spoken = [( _t.time(), "现在温度 26.0 度，湿度 37%" )]
+    e_user = rv._looks_like_echo("现在温湿度怎么样")
+    e_echo = rv._looks_like_echo("现在温度 26.0 度，湿度 37%")
+    run_case("echo_filter", "用户问题不被当回声", e_user is False, "echo=%s" % e_user)
+    run_case("echo_filter", "真正的回声仍被过滤", e_echo is True, "echo=%s" % e_echo)
+    rv._spoken = []
+    run_case("wake", "唤醒词含同音/空格", rv.strip_wake("小 芯 小 芯 开灯")[0] and rv.strip_wake("小星小星开灯")[0],
+             str(rv.strip_wake("小 芯 小 芯 开灯")))
 
     # summary
     from collections import OrderedDict
