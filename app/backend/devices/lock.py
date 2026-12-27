@@ -282,6 +282,12 @@ class BoardLockAdapter(BaseLock):
             self.db.audit("lock_open", {"room": room, "method": method, "via": "board"})
         return ok, detail
 
+    def creds(self):
+        """查门锁板凭证槽用量（固件 v62+；mock / 旧固件返回 False）。"""
+        if self._use_mock:
+            return False, "mock（门锁板未连接）"
+        return self._board.creds()
+
     def revoke(self, room="all"):
         """退房时作废板子上的凭证。"""
         if self._use_mock:

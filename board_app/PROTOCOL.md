@@ -16,15 +16,16 @@
 | `zk open <room>` | 远程开门 |
 | `zk revoke <room>` | 作废凭证 |
 | `zk code <code>` | 调试用：模拟键盘输入一串码 |
+| `zk creds` | 查凭证槽用量（v62+）：`ZK\|ACK\|CREDS\|OK\|used=N\|max=32` |
 
 ## 上行（板子 → K1）
 
 | 输出 | 说明 |
 |---|---|
 | `ZK\|ACK\|PING\|OK\|<ver>` | 探活应答，`<ver>` 带固件版本 |
-| `ZK\|ACK\|ISSUE\|OK\|room=8801` | 下发成功 |
+| `ZK\|ACK\|ISSUE\|OK\|room=8801\|code=123456\|slots=N/32` | 下发成功（v62+ 带 slots） |
 | `ZK\|ACK\|OPEN\|OK` / `ZK\|ACK\|REVOKE\|OK` | 开门/作废成功 |
-| `ZK\|ACK\|<cmd>\|ERR\|<reason>` | 失败 |
+| `ZK\|ACK\|<cmd>\|ERR\|<reason>` | 失败（v62+ 槽满：`ISSUE\|ERR\|full\|room=..\|slots=32/32`） |
 | `ZK\|EVT\|KEY\|<keys>` | 键盘按键序列 |
 | `ZK\|EVT\|CARD\|<uid>` | NFC 房卡 |
 | `ZK\|EVT\|FP\|<id>` | 指纹 |
@@ -48,3 +49,10 @@ K1                                  板子（shell）
 
 K1 侧：`app/backend/devices/lock_board.py`（4 秒等 ACK，发送前清旧应答）；
 上层适配：`app/backend/devices/lock.py` 的 `BoardLockAdapter`（`auto` 时离线退化为 mock）。
+
+## v62（2026-12-27）凭证槽位
+
+- `ZK_CODE_MAX` 8 → **32**。旧固件在住凭证超过 8 条后会**静默丢弃**新凭证（仍回 `ISSUE|OK`），表现为「入住到一定数量，新开门码开不了门」。
+- 槽满不再静默：`ZK|ACK|ISSUE|ERR|full|room=<room>|slots=32/32`，主机 `lock_board` 把 `ERR` 当失败。
+- 新增 `zk creds`：`ZK|ACK|CREDS|OK|used=N|max=32`；主机侧 `POST /api/lock/creds`、`/api/lock/resync` 返回 `slots`。
+- 刷完新固件后凭证表是空的（RAM）→ 主机调 `POST /api/lock/resync` 把当前在住订单的开门码重新下发。

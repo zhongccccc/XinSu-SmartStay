@@ -222,6 +222,13 @@ class BoardLock:
         ok, detail = self._call("code %s" % pin, "CODE", 6.0)
         return ok, detail or ("校验通过" if ok else "校验失败")
 
+    def creds(self):
+        """查板子当前凭证槽用量（固件 v62+：ZK|ACK|CREDS|OK|used=11|max=32）。"""
+        if not self.is_open and not self.open():
+            return False, "串口打不开"
+        ok, detail = self._call("creds", "CREDS", 5.0)
+        return ok, detail or ("?" if not ok else "")
+
     def revoke(self, room="all"):
         if not self.is_open and not self.open():
             return False, "门锁板串口打不开"

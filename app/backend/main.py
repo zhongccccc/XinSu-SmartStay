@@ -983,11 +983,25 @@ class Handler(BaseHTTPRequestHandler):
                         okn += 1
                     else:
                         fails.append({"room": o["room"], "detail": str(detail)[:60]})
+                try:
+                    _cok, _cdetail = APP.lock.creds()
+                except Exception as e:
+                    _cok, _cdetail = False, str(e)
                 return self._json({"ok": True, "total": len(items),
-                                   "issued": okn, "failed": fails})
+                                   "issued": okn, "failed": fails,
+                                   "slots": _cdetail if _cok else "",
+                                   "slots_ok": bool(_cok)})
             if p == "/api/checkout/guide":
                 return self._json(APP.ctrl.checkout_guide())
 
+            if p == "/api/lock/creds":
+                # 查门锁板凭证槽用量：固件 v62+ 回 ZK|ACK|CREDS|OK|used=N|max=32
+                fn = getattr(APP.lock, "creds", None)
+                try:
+                    ok, detail = fn() if fn else (False, "unsupported")
+                except Exception as e:
+                    ok, detail = False, str(e)
+                return self._json({"ok": bool(ok), "detail": detail})
             if p == "/api/lock/code":
                 # 门锁板本地校验开门码（模拟门锁键盘输入）
                 pin = str(self._body().get("pin", "")).strip()

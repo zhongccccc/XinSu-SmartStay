@@ -66,9 +66,9 @@ extern unsigned int osCmdReg(int cmdType, const char *cmdKey,
 static unsigned int g_open_ms = 400;   /* 开锁行程（可用 lock_tune.sh 在线改） */
 static unsigned int g_lock_ms = 600;   /* 上锁行程（实测 400 关不上，600 可以） */
 #define AUTO_LOCK_MS      6000
-#define ZK_CODE_MAX       8
+#define ZK_CODE_MAX       32
 #define PIN_LEN           6
-#define ZK_VER           "rk2206-lock-v61"
+#define ZK_VER           "rk2206-lock-v62"
 
 static volatile int g_motor_dir = 0;
 static volatile unsigned int g_motor_deadline = 0;
@@ -520,7 +520,7 @@ static int cred_used(void)
     return n;
 }
 
-static void cred_add(const char *room, const char *code, const char *card, int ttl)
+static int cred_add(const char *room, const char *code, const char *card, int ttl)
 {
     if (g_cred_mutex) osMutexAcquire(g_cred_mutex, osWaitForever);
     int slot = -1;
@@ -544,6 +544,7 @@ static void cred_add(const char *room, const char *code, const char *card, int t
         c->seq = ++g_cred_seq;
     }
     if (g_cred_mutex) osMutexRelease(g_cred_mutex);
+    return slot >= 0;      /* 0 = 槽满了，没写进去（v62：不再静默） */
 }
 
 /* 把一张卡绑定到"最近下发且还没绑卡"的凭证；成功返回绑定到的房间号 */
@@ -866,8 +867,13 @@ static int zk_shell_cmd(int argc, const char *argv[])
                  ZK_VER, g_opens, g_fp_hit, g_oled_ok, g_lock_state);
     } else if (strcmp(sub, "issue") == 0) {
         if (argc < 6) { zk_print("ZK|ACK|ISSUE|ERR|bad-args\r\n"); return 0; }
-        cred_add(argv[2], argv[3], argv[4], atoi(argv[5]));
-        zk_print("ZK|ACK|ISSUE|OK|room=%s|code=%s\r\n", argv[2], argv[3]);
+        if (!cred_add(argv[2], argv[3], argv[4], atoi(argv[5]))) {
+            zk_print("ZK|ACK|ISSUE|ERR|full|room=%s|slots=%d/%d\r\n",
+                     argv[2], cred_used(), ZK_CODE_MAX);
+            return 0;
+        }
+        zk_print("ZK|ACK|ISSUE|OK|room=%s|code=%s|slots=%d/%d\r\n",
+                 argv[2], argv[3], cred_used(), ZK_CODE_MAX);
     } else if (strcmp(sub, "open") == 0) {
         zk_print("ZK|ACK|OPEN|OK\r\n");
         do_open("remote");
@@ -879,6 +885,8 @@ static int zk_shell_cmd(int argc, const char *argv[])
         zk_print("ZK|EVT|CODE|%s\r\n", ok ? "ok" : "bad");
         if (ok) do_open("keypad");
         zk_print("ZK|ACK|CODE|%s\r\n", ok ? "OK" : "ERR");
+    } else if (strcmp(sub, "creds") == 0) {
+        zk_print("ZK|ACK|CREDS|OK|used=%d|max=%d\r\n", cred_used(), ZK_CODE_MAX);
     } else if (strcmp(sub, "revoke") == 0) {
         if (argc > 2) {
             int n = cred_revoke_room(argv[2]);
