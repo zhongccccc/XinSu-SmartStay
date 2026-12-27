@@ -72,8 +72,10 @@ def load_config():
         "rfid": {"enabled": True, "transport": "serial", "port": "/dev/ttyUSB0", "baud": 9600},
         "camera": {
             "config": "/usr/share/camera_json/csi3_camera_auto.json",
+            # 2026-12-27：先缩到 640×360 再转 BGR（probe: 28.9fps/349% → 15.8fps/148% CPU）
             "pipeline": ("spacemitsrc location={cfg} close-dmabuf=1 ! "
                          "video/x-raw,format=NV12,width=1920,height=1080 ! "
+                         "videoscale ! video/x-raw,format=NV12,width=640,height=360 ! "
                          "videoconvert n-threads=4 ! video/x-raw,format=BGR ! "
                          "appsink drop=true max-buffers=1 sync=false"),
         },
