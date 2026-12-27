@@ -19,8 +19,9 @@ mkdir -p "$PROFILE"
 for attempt in 1 2 3; do
   chromium-browser \
     --kiosk \
+    --window-position=0,0 --window-size=800,480 \
     --ozone-platform=wayland \
-    --disable-gpu --disable-gpu-compositing --disable-software-rasterizer \
+    --force-device-scale-factor=1 --disable-gpu --disable-gpu-compositing --disable-software-rasterizer \
     --disable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan \
     --app=http://127.0.0.1:8080/ \
     --user-data-dir="$PROFILE" \

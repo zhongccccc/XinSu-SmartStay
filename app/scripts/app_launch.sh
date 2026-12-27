@@ -16,7 +16,8 @@ if ! curl -s -m 1 http://127.0.0.1:8080/api/health > /dev/null 2>&1; then
 fi
 
 # 2) 关掉已有实例（避免开第二个窗口/抢占摄像头）
-pkill -f "chromium.*127.0.0.1:8080" 2>/dev/null
+# 只关 kiosk 自己的实例（不能误杀 DSI 上的客房智能屏）
+pkill -f "chromium.*chromium-kiosk" 2>/dev/null
 sleep 0.8
 
 # 3) 选显示后端
@@ -30,7 +31,7 @@ fi
 PROFILE=/opt/zhikong/data/chromium-kiosk
 mkdir -p "$PROFILE"
 
-COMMON="--ozone-platform=$OZONE --disable-gpu --disable-gpu-compositing \
+COMMON="--ozone-platform=$OZONE --force-device-scale-factor=1 --disable-gpu --disable-gpu-compositing \
 --disable-software-rasterizer --disable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan \
 --user-data-dir=$PROFILE --no-first-run --no-default-browser-check --noerrdialogs \
 --disable-infobars --disable-session-crashed-bubble --password-store=basic \
