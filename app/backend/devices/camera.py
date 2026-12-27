@@ -201,6 +201,28 @@ class Camera:
                 frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
             elif self.rotate == 270:
                 frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            # 2026-12-27：绿屏自检 —— ISP 偶发退化时输出纯绿帧（B=R=0、G≈116）并交替闪烁（重启整机才恢复）。
+            # 连续 ~0.5s 绿帧 → 试着重开管线；20s 内只试一次；3 次仍不行 → 日志提示需重启整机。
+            try:
+                _sm = frame[::8, ::8].reshape(-1, 3).mean(axis=0)
+                if _sm[0] < 6 and _sm[2] < 6 and _sm[1] > 40:
+                    self._green_n = getattr(self, "_green_n", 0) + 1
+                else:
+                    self._green_n = 0
+                    if getattr(self, "_green_tries", 0):
+                        self._green_tries = 0
+                if self._green_n >= 8:
+                    self._green_n = 0
+                    if time.time() - getattr(self, "_green_try_ts", 0) > 20:
+                        self._green_try_ts = time.time()
+                        self._green_tries = getattr(self, "_green_tries", 0) + 1
+                        if self._green_tries <= 3:
+                            self.log("[camera] 画面异常（绿帧）→ 第 %d 次重开管线" % self._green_tries)
+                            self._reopen()
+                        else:
+                            self.log("[camera] 绿屏未恢复 —— 需要重启整机")
+            except Exception:
+                pass
             self.last_frame = frame
             now = time.time()
             self._count += 1

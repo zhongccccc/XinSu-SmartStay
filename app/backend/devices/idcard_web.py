@@ -145,10 +145,11 @@ class IdCardWebApi:
             except Exception:
                 pass
             return None
-        # 时间窗去重：同一张卡 5 秒内不重复上报，之后允许再次触发
-        # （一次入住读完卡后，下一位客人用同一张卡也要能用）
+        # 时间窗去重：同一张卡 20 秒内不重复上报，之后允许再次触发
+        # （2026-12-27：一次成功读卡 ~8s；原来 5s 去重已过期 → 卡还放着会立刻再读 8s，
+        #   16:33:49→16:33:57 连读两次。20s 内不重读；返回/重新开始 ignore_pending() 会清 _last。）
         now = time.time()
-        if card["idno"] == self._last and now - self._last_ts < 5.0:
+        if card["idno"] == self._last and now - self._last_ts < 20.0:
             return None
         self._last, self._last_ts = card["idno"], now
         # 日志脱敏：姓名只留姓，证件号只留前 3 后 2
