@@ -829,39 +829,26 @@ class App:
                 except Exception:
                     shot = None
 
-            # 2026-12-27：核验这 ~0.6s 先把摄像头停掉 —— face 步骤开着摄像头时 CPU 只剩 10~16% idle
-            # （1080p 管线 ~1.5 核 + 预览 MJPEG + kiosk Chrome 重绘 ~1.3 核），verify 从 0.6s 被拖到 2~3s。
-            # 帧已抓完 → pause（释放管线）；没通过仍停在 face → 后台线程 resume；通过 → 进 room，_camera_mode 会保持暂停。
-            _cam_paused = False
+            # 2026-12-27 17:20：核验时**不再 stop 摄像头**（停/恢复会冻住预览 1~2s，还让界面闪一次「摄像头未接入」）。
+            # 改成只把预览流「静音」~1 秒（mjpeg 不发帧 → kiosk 不重绘，省 ~1 核）；摄像头管线保持运行。
+            # 实测：摄像头开着（停预览前）verify 1.23~1.55s；停摄像头 0.76~1.06s —— 省 0.4s 不值。
             try:
-                self.camera.pause()
-                _cam_paused = True
+                self.camera._mute_until = time.time() + 5.0
             except Exception:
-                _cam_paused = False
+                pass
             try:
                 r = self.face.verify(id_bgr, frames, id_path=id_path,
                                      id_key=((self.ctrl.state or {}).get("idno")))
-            except Exception:
-                if _cam_paused:
-                    try:
-                        threading.Thread(target=self.camera.resume, daemon=True,
-                                         name="cam-resume").start()
-                    except Exception:
-                        pass
-                raise
+            finally:
+                try:
+                    self.camera._mute_until = 0
+                except Exception:
+                    pass
             r["photo_path"] = shot
             r["frames"] = len(frames)
             log("[face] 结论=%s 分数=%.3f 有效帧=%s/%d 耗时=%dms %s 明细=%s" % (
                 r.get("decision"), r.get("score", 0), r.get("valid", "-"), len(frames),
                 r.get("ms", 0), r.get("reason", ""), r.get("latency")))
-            if _cam_paused and not r.get("ok"):
-                # 没通过（retry / review）：on_face 不走 _goto → 不会触发 _camera_mode，
-                # 自己起线程把摄像头恢复（~1s），界面不卡死。
-                try:
-                    threading.Thread(target=self.camera.resume, daemon=True,
-                                     name="cam-resume").start()
-                except Exception:
-                    pass
             return r
         finally:
             self._llama_resume(_llm_pid)

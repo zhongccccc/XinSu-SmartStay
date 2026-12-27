@@ -241,6 +241,7 @@ class Camera:
                             self.log("[camera] 绿屏未恢复 —— 需要重启整机")
             except Exception:
                 pass
+            self._ever_ok = True       # 2026-12-27：取到过帧 → paused 时 info().ok 也为 True（不再报“摄像头未接入”）
             self.last_frame = frame
             now = time.time()
             self._count += 1
@@ -376,6 +377,11 @@ class Camera:
         # （固定间隔 + 编码耗时 → 只有 7.5fps；摄像头源本身 ~9.8fps）。
         last_ts = None
         while True:
+            # 2026-12-27：核验期间静音预览（不再停摄像头）→ 这段时间不发帧，kiosk 不重绘
+            if time.time() < getattr(self, "_mute_until", 0):
+                last_ts = None
+                time.sleep(0.05)
+                continue
             ts = self.last_ts
             if self.last_frame is None or ts == last_ts:
                 time.sleep(0.004)
