@@ -15,7 +15,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .config import ASSET_DIR, CONF, WEB_DIR, VOICE_DIR
+from .config import ASSET_DIR, CONF, DATA_DIR, WEB_DIR, VOICE_DIR
 from .core.bus import BUS, sse_format
 from .core.db import DB
 from .core.model import Controller
@@ -1274,10 +1274,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+
+def _cleanup_stale_photos():
+    """启动时清残留：上次流程遗留的证件照 / 现场照（2026-12-27）。
+
+    正常流程里证件照用完即删（on_face 通过 / cancel / go_home / reset / back 回 ident|idle）。
+    但若后端在流程中途重启（部署 / 调试 / 异常退出），内存里的 id_photo_path 丢失，
+    文件就永远留在 data/idphotos —— 启动时统一清掉。
+    """
+    import glob as _glob
+    n = 0
+    for pat in ("idphotos/id_*.jpg", "idphotos/id_*.png",
+                "photos/face_*.jpg", "photos/face_*.png"):
+        for p in _glob.glob(os.path.join(DATA_DIR, pat)):
+            try:
+                os.remove(p)
+                n += 1
+            except Exception as e:
+                log("[privacy] 启动清理失败 %s: %s" % (p, e))
+    if n:
+        log("[privacy] 启动清理残留照片 %d 张（证件照 / 现场照，上次流程遗留）" % n)
+        try:
+            if APP is not None and getattr(APP, "db", None) is not None:
+                APP.db.audit("privacy", {"action": "startup_cleanup", "n": n})
+        except Exception:
+            pass
+    return n
+
+
 def main():
     global APP
     port = int(os.environ.get("ZHIKONG_PORT", CONF["kiosk"].get("port", 8080)))
     APP = App()
+    try:
+        _cleanup_stale_photos()
+    except Exception as e:
+        log("[privacy] 启动清理异常: %s" % e)
     APP.start()
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     srv.daemon_threads = True

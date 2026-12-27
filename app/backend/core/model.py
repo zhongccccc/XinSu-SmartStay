@@ -834,6 +834,11 @@ class Controller:
         if not target:
             return self.snapshot()
 
+        # 2026-12-27：回退到「重新读卡 / 待机」（face→ident、ident→idle）→ 这张证件照作废，立即删；
+        # 其它回退（room→face 等）还要用这张证件照做核验，不能删。
+        if target in ("ident", "idle"):
+            self._purge_id_photo()
+
         empty = dict(guest=None, idno=None, face=None, room=None, price=0,
                      stay=None, total=0, card_uid=None, lock_code=None,
                      order_id=None, phone=None, sms_status=None)
