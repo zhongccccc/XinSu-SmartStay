@@ -701,30 +701,8 @@ tapBind(document.getElementById('btnStart'), async () => {
 $('#btnMockId').onclick = () => api('/api/idcard/mock');
 /* 2026-12-26：付款页的「演示：模拟扫码支付」按钮已删除（正式流程只走扫码器付款码） */
 $('#btnFinish').onclick = async () => { resetRoomGrid(); await api('/api/reset'); };   /* 只回待机，保留门锁凭证 */
-$('#btnFace').onclick = async () => {
-  const b = $('#btnFace');
-  /* 2026-12-26：不用 disabled —— 三击「立即识别」跳过时还要能继续收到 pointerdown */
-  if (window.__faceBusy) return;
-  window.__faceBusy = true;
-  b.textContent = '识别中…';
-  let done = false;
-  const guard = setTimeout(() => {
-    if (done) return;
-    window.__faceBusy = false;
-    b.textContent = '立即识别';
-    toast('摄像头无响应，请重试或联系工作人员');
-  }, 12000);
-  try {
-    await api('/api/face', { capture: true });
-  } catch (_) {
-    toast('网络异常，请重试');
-  } finally {
-    done = true; clearTimeout(guard);
-    window.__faceBusy = false;
-    b.textContent = '立即识别';
-  }
-  setTimeout(() => { window.__faceBusy = false; b.textContent = '立即识别'; }, 800);
-};
+/* 2026-12-27：删掉这里重复的 $('#btnFace').onclick —— 它和 bindFaceCapture 里的 click
+   各绑了一次，点一次「立即识别」会发两次 /api/face。逻辑已并入 bindFaceCapture。 */
 
 function resetRoomGrid() { const g = $('#roomGrid'); g.dataset.built = '0'; }
 
@@ -1430,45 +1408,54 @@ if (/[?&]cosheet=1/.test(location.search)) {
   btn.dataset.bound = '1';
 
   btn.addEventListener('click', async () => {
-    if (btn.disabled) return;
+    /* 2026-12-27：原来这里和上面的 $('#btnFace').onclick 各绑了一次 → 点一次发两次 /api/face。
+       现在只保留这一处：__faceBusy 防重 + 12s 无响应兜底 + 结果明细/灰区复核都在这里。 */
+    if (window.__faceBusy) return;
     if (!STATE || STATE.step !== 'face') return;
-
-    btn.disabled = true;
+    window.__faceBusy = true;
+    /* 不用 disabled —— 三击「立即识别」跳过时还要能继续收到 pointerdown */
+    btn.textContent = '识别中…';
     const hint = document.getElementById('faceHint');
-    const old = hint ? hint.textContent : '';
-    /* 立刻发起比对（本机模型约 3~5 秒），期间显示进度 */
     if (hint) { hint.textContent = '正在比对… 请保持不动'; hint.style.color = ''; }
+    let done = false;
+    const guard = setTimeout(() => {
+      if (done) return;
+      window.__faceBusy = false;
+      btn.textContent = '立即识别';
+      toast('摄像头无响应，请重试或联系工作人员');
+    }, 12000);
 
-    const doVerify = async () => {
-      let res = null;
+    let res = null;
+    try {
+      res = await api('/api/face', { capture: true });
+    } catch (_) {
+      toast('网络异常，请重试');
+    } finally {
+      done = true; clearTimeout(guard);
+      window.__faceBusy = false;
+    }
+    const st = res || STATE || {};
+    const f0 = (st.face && typeof st.face === 'object') ? st.face : {};
+    if (st.step && st.step !== 'face') {
+      /* 通过：页面会切走；顺手 toast 一下结果（相似度/有效帧/耗时） */
+      try { render(st); } catch (_) {}
       try {
-        res = await api('/api/face', { capture: true });
+        toast('人脸核验通过 · 相似度 ' + (f0.score != null ? Number(f0.score).toFixed(2) : '--')
+              + ' · ' + (f0.valid != null ? (f0.valid + '/' + f0.frames + ' 帧') : '')
+              + ' · ' + ((Number(f0.ms || 0)) / 1000).toFixed(2) + 's');
       } catch (_) {}
-      const st = res || STATE || {};
-      const f0 = (st.face && typeof st.face === 'object') ? st.face : {};
-      if (st.step && st.step !== 'face') {
-        /* 通过：页面会切走；顺手 toast 一下结果（相似度/有效帧/耗时） */
-        try {
-          toast('人脸核验通过 · 相似度 ' + (f0.score != null ? Number(f0.score).toFixed(2) : '--')
-                + ' · ' + (f0.valid != null ? (f0.valid + '/' + f0.frames + ' 帧') : '')
-                + ' · ' + ((Number(f0.ms || 0)) / 1000).toFixed(2) + 's');
-        } catch (_) {}
-        return;
-      }
-      /* 没通过：恢复按钮并说明原因 + 展示明细（有效帧/相似度/判定/耗时） */
-      btn.disabled = false;
-      btn.textContent = '重新识别';
-      const f = (st.face && typeof st.face === 'object') ? st.face : ((st.face_info) || {});
-      paintFaceInfo(f);
-      const why = f.reason || st.face_reason || '未通过，请正对摄像头再试一次';
-      if (hint) {
-        hint.textContent = why;
-        hint.style.color = (f.decision === 'review') ? '#ffb020' : '#ff9aa8';
-      }
-      if (f.decision === 'review' && STATE) { STATE.face_review = true; try { render(st); } catch (_) {} }
-    };
-
-    doVerify();
+      return;
+    }
+    /* 没通过：恢复按钮并说明原因 + 展示明细（有效帧/相似度/判定/耗时） */
+    btn.textContent = '重新识别';
+    const f = (st.face && typeof st.face === 'object') ? st.face : ((st.face_info) || {});
+    paintFaceInfo(f);
+    const why = f.reason || st.face_reason || '未通过，请正对摄像头再试一次';
+    if (hint) {
+      hint.textContent = why;
+      hint.style.color = (f.decision === 'review') ? '#ffb020' : '#ff9aa8';
+    }
+    if (f.decision === 'review') { STATE.face_review = true; try { render(st); } catch (_) {} }
   });
 })();
 
