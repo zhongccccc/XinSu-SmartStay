@@ -67,6 +67,28 @@
   $('#roomLabel').textContent = ROOM + ' 房 · 小芯语音助手';
   $('#iRoom').textContent = ROOM;
 
+  /* ---------- 房号实时跟随一体机最新入住（2026-12-27） ----------
+     客房屏原来把房号写死成 URL 里的 ?room=8801；现在每次轮询 /api/state，
+     取 inhouse 的第一条（inhouse_orders() 按订单 id 倒序 = 最新入住那间）→ 实时改 ROOM。 */
+  function applyRoom(no) {
+    no = (no || '').trim();
+    if (!no || no === ROOM) return;
+    ROOM = no;
+    var rl = $('#roomLabel'); if (rl) rl.textContent = ROOM + ' 房 · 小芯语音助手';
+    var ir = $('#iRoom'); if (ir) ir.textContent = ROOM;
+  }
+  function refreshRoomBind() {
+    return getJSON('/api/state').then(function (st) {
+      var ih = st && st.inhouse;
+      if (ih && ih.length && ih[0]) {
+        var no = ih[0].room || ih[0].room_no || '';
+        if (no) applyRoom(String(no));
+      }
+    }).catch(function () {});
+  }
+  refreshRoomBind();
+  setInterval(refreshRoomBind, 2000);
+
   /* ============================================================
      环境数据 / 设备状态
      ============================================================ */
