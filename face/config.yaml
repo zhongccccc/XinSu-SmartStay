@@ -29,20 +29,23 @@ detector:
 
 quality:
   # 现场照人脸框宽度（原图像素）下限；720p 下建议 160，1080p 下 200
-  min_face_px: 160
+  min_face_px: 120
   # 对齐后 112x112 灰度图的拉普拉斯方差，低于此值视为模糊
   blur_min: 35.0
   brightness_min: 60.0
   brightness_max: 200.0
   # 5 点对齐后的平均重投影误差（像素），越大说明姿态越偏
   align_err_max: 6.0
+  yaw_max: 0.22
+  pitch_min: 0.26
+  pitch_max: 0.76
 
 match:
   # 双阈值：>= high 通过；< low 重试；中间转人工
   # 这组值配 MobileFaceNet。换成 R50 后分值整体低一档，需同步改成 ~0.30/0.20。
   # 两个数都只基于少量样本，上线前必须用真实样本重标。
-  t_high: 0.45
-  t_low: 0.32
+  t_high: 0.42
+  t_low: 0.30
   # 多帧聚合方式：median | max | mean
   aggregate: median
   # 至少要有多少帧通过质量门控才给结论
