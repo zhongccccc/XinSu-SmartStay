@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import posixpath
+import signal
 import subprocess
 import sys
 import threading
@@ -489,6 +490,17 @@ class App:
         except Exception as e:
             log("[room] 自动监听启动失败: %s" % e)
         threading.Thread(target=self._log_keeper, daemon=True, name="logkeeper").start()
+        # 防御：上次进程如果在 SIGSTOP 大模型期间挂了，启动时把它恢复（不然小芯会一直不响应）
+        try:
+            _lp = self._llama_pid()
+            if _lp:
+                with open("/proc/%d/stat" % _lp) as _f:
+                    _st = _f.read().rsplit(")", 1)[1].split()[0]
+                if _st in ("T", "t"):
+                    self._llama_resume(_lp)
+                    log("[face] 启动时发现大模型仍被暂停 → 已 SIGCONT 恢复")
+        except Exception:
+            pass
         # 2026-12-27：身份证读卡器(qemu 模拟) 看门狗
         try:
             if CONF.get("idcard", {}).get("watchdog", True):
@@ -684,6 +696,45 @@ class App:
             self.face.precompute_id(extra["photo_path"], key=idno)   # 后台先算特征
         return self.ctrl.on_idcard(name, idno, extra)
 
+    @staticmethod
+    def _llama_pid():
+        """本地大模型 llama-server 的 pid；找不到返回 None。"""
+        try:
+            for p in os.listdir("/proc"):
+                if not p.isdigit():
+                    continue
+                try:
+                    with open("/proc/%s/comm" % p) as f:
+                        if f.read().strip() != "llama-server":
+                            continue
+                    return int(p)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _llama_pause(cls):
+        """人脸核验期间把本地大模型暂停（SIGSTOP）。成功返回 pid，否则 None。"""
+        pid = cls._llama_pid()
+        if not pid:
+            return None
+        try:
+            os.kill(pid, signal.SIGSTOP)
+            return pid
+        except Exception:
+            return None
+
+    @staticmethod
+    def _llama_resume(pid):
+        if not pid:
+            return
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except Exception:
+            pass
+
     def verify_face(self, d=None):
         """证件照 vs 摄像头连拍 → 本地模型判定。
 
@@ -718,52 +769,59 @@ class App:
                                 interpolation=_cv.INTER_CUBIC)
             log("[face] 证件照 %dx%d 已放大到 %dx%d" % (iw, ih, id_bgr.shape[1], id_bgr.shape[0]))
 
-        # 连拍：直接取摄像头已解码的 numpy 帧（不再 JPEG 编码→解码往返），
-        # 取到 n 帧不同的帧就开始算；最后一帧后不再等 0.18s（省 ~0.5s）
-        frames = []
-        live_files = d.get("livefiles") if _debug else None
-        if live_files:
-            for p in (live_files if isinstance(live_files, list) else [live_files]):
-                img = _cv.imread(p)
-                if img is not None:
-                    frames.append(img)
-        else:
-            n = max(1, min(int(d.get("frames") or 3), 5))
-            deadline = time.time() + 1.5
-            last_ts = None
-            while len(frames) < n and time.time() < deadline:
-                img = self.camera.read()
-                ts = getattr(self.camera, "last_ts", 0)
-                if img is not None and ts != last_ts:
-                    frames.append(img)
-                    last_ts = ts
-                else:
-                    time.sleep(0.02)
+        # 2026-12-27：大模型（llama-server，6 线程 Nice=-5）一推理，人脸 EP 特征会从 ~80ms
+        # 拖到 500~1200ms（整次核验 4~6s）。核验这 ~1 秒先把大模型 SIGSTOP、结束立刻 SIGCONT
+        # （实测：LLM 生成中 4.2~4.8s → 0.6~0.7s；对正在等回复的「小芯」问答只延迟 ~1s）。
+        _llm_pid = self._llama_pause()
+        try:
+            # 连拍：直接取摄像头已解码的 numpy 帧（不再 JPEG 编码→解码往返），
+            # 取到 n 帧不同的帧就开始算；最后一帧后不再等 0.18s（省 ~0.5s）
+            frames = []
+            live_files = d.get("livefiles") if _debug else None
+            if live_files:
+                for p in (live_files if isinstance(live_files, list) else [live_files]):
+                    img = _cv.imread(p)
+                    if img is not None:
+                        frames.append(img)
+            else:
+                n = max(1, min(int(d.get("frames") or 3), 5))
+                deadline = time.time() + 1.5
+                last_ts = None
+                while len(frames) < n and time.time() < deadline:
+                    img = self.camera.read()
+                    ts = getattr(self.camera, "last_ts", 0)
+                    if img is not None and ts != last_ts:
+                        frames.append(img)
+                        last_ts = ts
+                    else:
+                        time.sleep(0.02)
 
-        if not frames:
-            return {"ok": False, "decision": "retry", "score": 0.0,
-                    "reason": "摄像头没有画面，请检查摄像头连接", "ms": 0}
+            if not frames:
+                return {"ok": False, "decision": "retry", "score": 0.0,
+                        "reason": "摄像头没有画面，请检查摄像头连接", "ms": 0}
 
-        # 现场照：默认**不落盘**（隐私）；只有 face_debug 调试模式才留一帧
-        shot = None
-        if _debug:
-            try:
-                ts = time.strftime("%Y%m%d_%H%M%S")
-                shot = os.path.join(os.environ.get("ZHIKONG_HOME", "/opt/zhikong"),
-                                    "data", "photos", "face_%s.jpg" % ts)
-                os.makedirs(os.path.dirname(shot), exist_ok=True)
-                _cv.imwrite(shot, frames[-1])
-            except Exception:
-                shot = None
+            # 现场照：默认**不落盘**（隐私）；只有 face_debug 调试模式才留一帧
+            shot = None
+            if _debug:
+                try:
+                    ts = time.strftime("%Y%m%d_%H%M%S")
+                    shot = os.path.join(os.environ.get("ZHIKONG_HOME", "/opt/zhikong"),
+                                        "data", "photos", "face_%s.jpg" % ts)
+                    os.makedirs(os.path.dirname(shot), exist_ok=True)
+                    _cv.imwrite(shot, frames[-1])
+                except Exception:
+                    shot = None
 
-        r = self.face.verify(id_bgr, frames, id_path=id_path,
-                             id_key=((self.ctrl.state or {}).get("idno")))
-        r["photo_path"] = shot
-        r["frames"] = len(frames)
-        log("[face] 结论=%s 分数=%.3f 有效帧=%s/%d 耗时=%dms %s 明细=%s" % (
-            r.get("decision"), r.get("score", 0), r.get("valid", "-"), len(frames),
-            r.get("ms", 0), r.get("reason", ""), r.get("latency")))
-        return r
+            r = self.face.verify(id_bgr, frames, id_path=id_path,
+                                 id_key=((self.ctrl.state or {}).get("idno")))
+            r["photo_path"] = shot
+            r["frames"] = len(frames)
+            log("[face] 结论=%s 分数=%.3f 有效帧=%s/%d 耗时=%dms %s 明细=%s" % (
+                r.get("decision"), r.get("score", 0), r.get("valid", "-"), len(frames),
+                r.get("ms", 0), r.get("reason", ""), r.get("latency")))
+            return r
+        finally:
+            self._llama_resume(_llm_pid)
 
 
 APP = None
