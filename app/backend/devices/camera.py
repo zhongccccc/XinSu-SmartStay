@@ -210,6 +210,15 @@ class Camera:
                 self._count = 0
                 self._fps_ts = now
             self.last_ts = now
+            # 2026-12-27：限帧率到 ~10fps —— 1080p 管线全速读能到 ~27fps、吃 3.5~5 核
+            # （实测：face 步骤里摄像头一开，CPU 88% 忙，人脸核验被拖到 2~5s）。
+            # 预览 / 抓拍 / 3 帧连拍 10fps 都够用。
+            try:
+                _spent = time.time() - now
+                if _spent < 0.10:
+                    time.sleep(0.10 - _spent)
+            except Exception:
+                pass
 
     def _reopen(self):
         with self._lk:

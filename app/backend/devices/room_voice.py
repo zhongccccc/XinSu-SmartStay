@@ -800,6 +800,15 @@ class RoomVoice:
                 if self.ctrl is not None and not self._bound_room():
                     time.sleep(1.5)
                     continue
+                # 2026-12-27：一体机正在办理入住时（ident/face/room/stay/phone/pay/pending…）小芯先别听——
+                # 大堂和房间共用一台 K1，这时再跑 ASR 会把人脸核验从 0.7s 拖到 2-5s（实测 CPU 88% 忙）。
+                try:
+                    _kstep = (self.ctrl.state or {}).get("step") if self.ctrl is not None else "idle"
+                except Exception:
+                    _kstep = "idle"
+                if _kstep != "idle":
+                    time.sleep(1.0)
+                    continue
                 # 播报期间和播报后短暂不收音，否则会听自己的声音
                 # （2026-12-26：2.5s → 1.5s —— 播完太久不听，用户马上喊小芯会漏）
                 if time.time() - self._last_reply_ts < 1.5:
