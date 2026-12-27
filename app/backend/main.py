@@ -390,12 +390,41 @@ class App:
                     return o
         return orders[0]
 
-    def _on_door_open(self):
-        """首次开门联动：入住后第一次开门 → 光照暗就自动亮灯（每次入住一次）。"""
+    def _welcome_back(self, order):
+        """2026-12-27：每次「输密码」(keypad) 进门 → 客房屏对话 + 客房音响播报「欢迎回来」。"""
+        msg = "欢迎回来！小芯在，有需要随时叫我。"
+        try:
+            rv = getattr(self, "room_voice", None)
+            if rv is not None:
+                try:
+                    rv.note_chat("", msg, "回房欢迎")
+                except Exception:
+                    pass
+                try:
+                    rv._remember_spoken(msg)          # 别把自己的欢迎语当回声/唤醒
+                except Exception:
+                    pass
+                try:
+                    rv._last_reply_ts = time.time()   # 播报后短暂不收音
+                except Exception:
+                    pass
+            self.audio.say(msg, sink=getattr(self.audio, "room_sink", "") or None)
+            self.db.audit("welcome_back", {"order_id": order.get("id"),
+                                           "room": order.get("room"), "via": "keypad"})
+        except Exception as e:
+            log("[link] 欢迎回来播报失败: %s" % e)
+
+    def _on_door_open(self, method=""):
+        """开门事件：
+        - 每次「输密码」进门（method=keypad）→ 客房屏 + 客房音响 欢迎「欢迎回来」（每次都欢迎）；
+        - 首次开门 → 光照暗就自动亮灯（每次入住一次）。
+        """
         order = self._link_order()
         if not order:
             return
         oid = order.get("id")
+        if str(method or "").strip().lower() == "keypad":
+            self._welcome_back(order)     # 每次输密码进门都欢迎
         if getattr(self, "_door_linked_order", None) == oid:
             return                       # 本次入住已经联动过（不是首次开门）
         try:
@@ -509,8 +538,11 @@ class App:
         elif kind == "DOOR":
             log("[lock] 门磁：%s" % value)
             if str(value).startswith("open"):
+                # value 形如 "open|keypad" / "open|card" / "open|fingerprint" / "open|remote"
+                _v = str(value or "")
+                _how = _v.split("|", 1)[1].strip() if "|" in _v else ""
                 try:
-                    self._on_door_open()
+                    self._on_door_open(_how)
                 except Exception as e:
                     log("[link] 开门联动异常: %s" % e)
         elif kind == "ALARM":

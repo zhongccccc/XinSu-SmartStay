@@ -71,7 +71,7 @@ def make_app(db=None, temp=22.0, lux=5.0, last_room=None):
     st.audio = FakeAudio()
     st.room_voice = FakeRV()
     st.ctrl = SimpleNamespace(_last_room=last_room)
-    for name in ("_link_order", "_link_note", "_on_door_open", "_on_pir_enter"):
+    for name in ("_link_order", "_link_note", "_on_door_open", "_welcome_back", "_on_pir_enter"):
         setattr(st, name, MethodType(getattr(App, name), st))
     return st
 
@@ -136,6 +136,26 @@ def main():
     check("E1 _last_room=8801 → 选 8801", st._link_order()["room"] == "8801", st._link_order()["room"])
     st2 = make_app(db, last_room=None)
     check("E2 无 _last_room → 最新在住单 8802", st2._link_order()["room"] == "8802", st2._link_order()["room"])
+
+    print("=== F 每次「输密码」进门 → 欢迎回来 ===")
+    db = DB(":memory:")
+    add_order(db)
+    st = make_app(db, lux=80)
+    st._on_door_open("keypad")
+    check("F1 输密码进门 → 客房屏有『欢迎回来』",
+          any("欢迎回来" in n[1] for n in st.room_voice.notes), st.room_voice.notes)
+    check("F2 输密码进门 → 客房音响播报『欢迎回来』",
+          any("欢迎回来" in a for a in st.audio.said), st.audio.said)
+    n_notes = len(st.room_voice.notes)
+    st._on_door_open("keypad")
+    welcomes = sum(1 for a in st.audio.said if "欢迎回来" in a)
+    check("F3 再输一次密码 → 仍然欢迎（每次都要）",
+          welcomes >= 2 and len(st.room_voice.notes) > n_notes, "welcomes=%d notes=%s" % (welcomes, st.room_voice.notes))
+    n_notes2 = len(st.room_voice.notes)
+    st._on_door_open("card")
+    check("F4 刷卡/远程进门不重复欢迎（只有首次开门联动）",
+          len(st.room_voice.notes) == n_notes2, st.room_voice.notes)
+    check("F5 审计有 welcome_back", counts(db, "welcome_back") >= 2, counts(db, "welcome_back"))
 
     print()
     bad = [n for n, ok in RESULTS if not ok]
