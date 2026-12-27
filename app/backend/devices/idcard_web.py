@@ -47,6 +47,11 @@ class IdCardWebApi:
         self._stop = False
         self.last_ok = 0
         self.online = False
+        # 2026-12-27：读卡活动状态（给 CPU 看门狗用；也用于只在 idle/ident 轮询）
+        self._inflight = False
+        self.last_slow_ts = 0.0     # 最近一次「真在读卡」的结束时间（一轮 poll > 1.5s）
+        self.last_card_ts = 0.0     # 最近一次读到卡的结束时间
+        self.active_fn = None       # 可选回调：返回 False 时本轮不轮询（主程序设成 idle/ident 才 poll）
 
     def _get(self):
         url = self.base + "/api/readCard?utf8=1"
@@ -173,7 +178,25 @@ class IdCardWebApi:
 
     def _loop(self):
         while not self._stop:
-            self.poll_once()
+            # 2026-12-27：只在 idle/ident 步骤轮询 —— 人脸/选房/支付…步骤里卡还放在读卡器上时
+            # 之前会每 ~20s 重读一次（一次 8s、CPU 100%），白占读卡器还被看门狗误判成“忙等”。
+            try:
+                if self.active_fn is not None and not self.active_fn():
+                    time.sleep(0.2)
+                    continue
+            except Exception:
+                pass
+            t0 = time.time()
+            self._inflight = True
+            try:
+                card = self.poll_once()
+            finally:
+                self._inflight = False
+            dt = time.time() - t0
+            if dt > 1.5:
+                self.last_slow_ts = time.time()
+            if card:
+                self.last_card_ts = time.time()
             time.sleep(self.interval)
 
     def info(self):

@@ -129,20 +129,32 @@ class Camera:
 
     # ---------- 空闲休眠（省 CPU）----------
     def pause(self):
-        """停掉取流线程和管线，把 CPU 让给语音/大模型。"""
+        """停掉取流线程和管线，把 CPU 让给语音/大模型。
+
+        2026-12-27：不再由本线程在 reader 还在 cap.read() 时 cap.release() ——
+        OpenCV/GStreamer 的 release 和另一个线程的 read 并发会卡死（17:57 /api/face 调 pause 后挂 60s+）。
+        现在：置 _stop → 等 reader 自己退出并释放 cap（最多 2s）；等不到就先返回，reader 退出时会释放。
+        """
         if getattr(self, "_paused", False):
             return
         self._paused = True
         self._stop = True
-        time.sleep(0.3)
+        t = getattr(self, "_thread", None)
+        if t is not None and t.is_alive():
+            try:
+                t.join(timeout=2.0)
+            except Exception:
+                pass
+        if t is None or not t.is_alive():
+            with self._lk:
+                cap = getattr(self, "_cap", None)
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    self._cap = None
         with self._lk:
-            cap = getattr(self, "_cap", None)
-            if cap is not None:
-                try:
-                    cap.release()
-                except Exception:
-                    pass
-                self._cap = None
             self.last_frame = None
         self.log("[camera] 已暂停（空闲省 CPU）")
 
@@ -216,8 +228,14 @@ class Camera:
                     if time.time() - getattr(self, "_green_try_ts", 0) > 20:
                         self._green_try_ts = time.time()
                         self._green_tries = getattr(self, "_green_tries", 0) + 1
-                        if self._green_tries <= 3:
-                            self.log("[camera] 画面异常（绿帧）→ 第 %d 次重开管线" % self._green_tries)
+                        if self._green_tries == 1:
+                            self.log("[camera] 画面异常（绿帧）→ 重开管线")
+                            self._reopen()
+                        elif self._green_tries == 2:
+                            self.log("[camera] 画面仍绿 → 复位摄像头驱动（unbind/bind isp+vi）")
+                            self._reset_isp()
+                        elif self._green_tries == 3:
+                            self.log("[camera] 画面仍绿 → 再重开一次管线")
                             self._reopen()
                         else:
                             self.log("[camera] 绿屏未恢复 —— 需要重启整机")
@@ -240,6 +258,47 @@ class Camera:
                     time.sleep(0.06 - _spent)
             except Exception:
                 pass
+        # 2026-12-27：reader 退出时自己释放管线（见 pause() 注释；不要别的线程在 read 途中 release）
+        try:
+            with self._lk:
+                cap = getattr(self, "_cap", None)
+                self._cap = None
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _reset_isp(self):
+        """2026-12-27：unbind/bind ISP+VI 平台驱动 —— 复位摄像头子系统（不用整机重启）。
+
+        实测（16:56）：unbind/bind 均 rc=0，之后管线可正常打开、帧正常（47 帧 0 绿）。
+        仅当绿帧重开管线后仍异常时调用。
+        """
+        self.log("[camera] 复位摄像头驱动（unbind/bind isp+vi）")
+        with self._lk:
+            try:
+                if self._cap:
+                    self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
+        time.sleep(0.8)
+        base = "/sys/bus/platform/drivers"
+        try:
+            for dev, drv in (("c0230000.vi", "spacemit-k1xvi"), ("c0230000.isp", "mars11isp")):
+                with open("%s/%s/unbind" % (base, drv), "w") as f:
+                    f.write(dev)
+            time.sleep(1.0)
+            for dev, drv in (("c0230000.isp", "mars11isp"), ("c0230000.vi", "spacemit-k1xvi")):
+                with open("%s/%s/bind" % (base, drv), "w") as f:
+                    f.write(dev)
+            time.sleep(1.5)
+        except Exception as e:
+            self.log("[camera] 驱动复位失败: %s" % e)
+        self._reopen()
 
     def _reopen(self):
         with self._lk:

@@ -307,6 +307,9 @@ class App:
                                            idc.get("interval", 1.5),
                                            timeout=float(idc.get("timeout", 15)), log=log,
                                            on_absent=self._on_idcard_absent)
+            # 2026-12-27：只在待机/刷证步骤轮询读卡（流程中卡还放着时不再空读 8s）
+            self.idcard_web.active_fn = lambda: ((self.ctrl.state or {}).get("step") in ("idle", "ident")) \
+                if getattr(self, "ctrl", None) is not None else True
 
         rfc = CONF.get("rfid", {})
         self.rfid = None
@@ -542,11 +545,25 @@ class App:
             time.sleep(10)
             try:
                 step = (self.ctrl.state or {}).get("step") if getattr(self, "ctrl", None) else ""
-                if step == "ident":
+                w = getattr(self, "idcard_web", None)
+                # 2026-12-27 修正：只在「待机、且最近 60s 没有任何读卡活动」时才判忙等。
+                #   - 一次正常读卡 ~8s，期间 CPU 就是 90~110% —— 之前只跳过 ident，在 face 等步骤里
+                #     连续 3 次采样到高 CPU 就把 idreader 重启了（今天 15:40/15:42/15:50/16:00 共 5 次）；
+                #     重启后 7846 要 20~50s 才可用，还会打断正在进行的读卡 → 用户体感「读卡很慢」。
+                #   - 流程中（ident/face/room/…）一律不重启；采样窗口里有过读卡也作废。
+                if step != "idle":
+                    hot = 0
+                    continue
+                if w is not None and (getattr(w, "_inflight", False)
+                                      or time.time() - getattr(w, "last_slow_ts", 0.0) < 60):
                     hot = 0
                     continue
                 a = self._idreader_cpu_jiffies()
                 time.sleep(3)
+                if w is not None and (getattr(w, "_inflight", False)
+                                      or time.time() - getattr(w, "last_slow_ts", 0.0) < 60):
+                    hot = 0
+                    continue
                 b = self._idreader_cpu_jiffies()
                 if a is None or b is None or b < a:
                     hot = 0
