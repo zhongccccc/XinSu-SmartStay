@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>芯宿·智控 —— 项目记录</title>
+<style>
+  :root{--bg:#0e1420;--card:#161e2e;--line:#26314a;--txt:#e6edf7;--dim:#8fa4c8;
+        --cyan:#5fe0ff;--green:#46e0a8;--amber:#ffb347;--red:#ff7a8a}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:15px/1.75 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:40px 22px 80px}
+  h1{font-size:30px;margin:0 0 6px;letter-spacing:1px}
+  .sub{color:var(--dim);font-size:14px;margin-bottom:28px}
+  h2{font-size:19px;margin:38px 0 12px;padding-left:11px;border-left:4px solid var(--cyan)}
+  h3{font-size:15px;margin:22px 0 8px;color:var(--cyan)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600}
+  code{background:#0b1220;padding:2px 6px;border-radius:5px;font-size:13px;color:var(--cyan)}
+  pre{background:#0b1220;border:1px solid var(--line);border-radius:10px;padding:14px;
+      overflow-x:auto;font-size:13px;line-height:1.6}
+  pre code{background:none;padding:0;color:var(--txt)}
+  .tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:999px;
+       border:1px solid var(--line);color:var(--dim);margin-right:6px}
+  .ok{color:var(--green)} .warn{color:var(--amber)} .bad{color:var(--red)}
+  ul{padding-left:22px} li{margin:5px 0}
+  .tl{position:relative;padding-left:22px;margin:10px 0}
+  .tl:before{content:"";position:absolute;left:6px;top:6px;bottom:6px;width:2px;background:var(--line)}
+  .tl .it{position:relative;margin:14px 0}
+  .tl .it:before{content:"";position:absolute;left:-20px;top:8px;width:9px;height:9px;
+                 border-radius:50%;background:var(--cyan)}
+  .tl .t{color:var(--dim);font-size:12.5px}
+  .note{border-left:3px solid var(--amber);background:rgba(255,179,71,.07);
+        padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:14px}
+  .bad-note{border-left-color:var(--red);background:rgba(255,122,138,.08)}
+  footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);
+         color:var(--dim);font-size:13px}
+  @media print{body{background:#fff;color:#111}.card,pre{background:#f7f7f7}code{color:#055}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>芯宿·智控 自助入住一体机</h1>
+<div class="sub">项目记录与对话纪要 · 整理于 2026-11-06</div>
+
+<div class="card">
+  <b>一句话概括</b><br>
+  用一块 SpacemiT K1（RISC-V）做酒店大堂自助入住一体机，配一块"智能门锁板"模拟房间门锁、
+  一块"智能家居板"做客房环境感知，三端通过串口协议联动，完成
+  <b>身份核验 → 人脸 → 选房 → 支付 → 下发门锁凭证 → 开门 → 退房作废</b> 的完整闭环。
+</div>
+
+<h2>一、系统构成</h2>
+<table>
+  <tr><th>模块</th><th>硬件 / 软件</th><th>职责</th><th>状态</th></tr>
+  <tr>
+    <td>一体机</td>
+    <td>SpacemiT K1 / Bianbu 2.3.5 / Chromium kiosk + Python 后端</td>
+    <td>入住、选房、支付、发凭证、退房</td>
+    <td class="ok">可用</td>
+  </tr>
+  <tr>
+    <td>智能门锁板</td>
+    <td>通晓 Smart_Lock / RK2206 / OpenHarmony 轻量系统</td>
+    <td>键盘密码、指纹、刷卡开门（板端鉴权，断网可用）</td>
+    <td class="warn">固件回退到 v58 后可用</td>
+  </tr>
+  <tr>
+    <td>智能家居板</td>
+    <td>通晓 TX-SMART-R / RK2206</td>
+    <td>温湿度、光照、燃气、人体；灯与风扇控制</td>
+    <td class="ok">v26 可用（中文界面）</td>
+  </tr>
+  <tr>
+    <td>外设</td>
+    <td>身份证读卡器、扫码器、USB 读卡器、MIPI 摄像头、触摸屏</td>
+    <td>核验 / 支付 / 刷房卡 / 人脸 / 交互</td>
+    <td class="warn">USB 读卡器硬件不稳定</td>
+  </tr>
+</table>
+
+<h2>二、关键设计决定</h2>
+<div class="card">
+  <h3>1. 开门鉴权放在门锁板本地</h3>
+  <p>密码、指纹、房卡都在板子上校验，一体机只负责"下发凭证"。这样网络断了房间照样能开——和真实酒店门锁一致。</p>
+
+  <h3>2. 一体机在大堂，不在房间</h3>
+  <p>因此：客房环境面板、房间灯/风扇的远程控制都<b>不放在客人界面</b>，避免路人操作别人的房间。</p>
+
+  <h3>3. 退房用"刷卡 / 输开门码"，不用房间列表</h3>
+  <p>早期版本有一个"退房"按钮能列出所有在住房间，任何路人都能退掉别人的房——已改成凭实体卡或开门码。</p>
+
+  <h3>4. 串口端口不写死</h3>
+  <p>三个 CH340 每次插拔端口号都会变（ttyUSB0/1/2/3/5 都出现过）。后端开机时按协议自动认领：
+  回 <code>ZK</code> 的是门锁板，回 <code>ZH</code> 的是家居板，剩下的给读卡器。</p>
+</div>
+
+<h2>三、建设时间线</h2>
+<div class="tl">
+  <div class="it"><div class="t">阶段一：一体机业务</div>
+    入住七步流程、选房（已订房置灰）、支付、房卡、完成页；SSE 实时事件；SQLite 订单/审计/工单。</div>
+
+  <div class="it"><div class="t">阶段二：门锁板接入</div>
+    门锁板通过 shell 子命令 <code>zk</code> 通讯。打通键盘密码、指纹、板载 NFC 刷卡三种开门方式；
+    开锁 400ms / 关锁 600ms、6 秒自动上锁；OLED 显示锁状态与输入进度。</div>
+
+  <div class="it"><div class="t">阶段三：家居板接入</div>
+    温湿度(SHT30)、光照(BH1750)、燃气(ADC)、人体(PIR) 采集；LCD 仪表盘；
+    灯(RGB PWM)、风扇(电机 PWM)、4 个板载按键。</div>
+
+  <div class="it"><div class="t">阶段四：体验打磨</div>
+    刷卡退房、完成页大号开门码 + 倒计时、房卡步骤可跳过、呼叫前台、
+    摄像头流超时保护、人脸测试模式自动放行。</div>
+
+  <div class="it"><div class="t">阶段五：简化与纠错</div>
+    删除房间联动（入住迎宾/退房节能）、删除人体感应自动开灯、
+    删除房卡步骤（后又恢复）、家居板界面重做多轮。</div>
+</div>
+
+<h2>四、踩过的坑（按类型）</h2>
+
+<h3>门锁板</h3>
+<table>
+  <tr><th>现象</th><th>根因</th><th>解决</th></tr>
+  <tr><td>门关不上</td><td>电机由主循环驱动，被 NFC 轮询饿死，实际通电时间远小于配置</td><td>改为阻塞式驱动，通足时间才断电</td></tr>
+  <tr><td>键盘反应慢</td><td><code>usleep(1)</code> 在 RTOS 里睡一整个 tick（约 1ms），SPI 每 bit 都中招</td><td>改成忙等自旋</td></tr>
+  <tr><td>键盘 "2" 键失灵</td><td>TTP229 帧对齐缺陷，2 与 0 撞位</td><td>开门码生成避开数字 2</td></tr>
+  <tr><td>OLED 偶发卡死整板</td><td>300ms 全屏刷新阻塞 I2C</td><td>脏标记刷新 + 失败自动停用 OLED</td></tr>
+  <tr class="bad"><td>新入住后密码/卡都开不了</td><td><b>固件只有 8 个凭证槽，测试积累 11 条订单把槽占满，新凭证被静默丢弃</b></td><td>清理凭证；v60 改为"槽满淘汰最旧"</td></tr>
+</table>
+
+<h3>家居板</h3>
+<table>
+  <tr><th>现象</th><th>根因</th><th>解决</th></tr>
+  <tr><td>烧完固件开机即死</td><td>残留分区导致 boot loop</td><td><b>必须先"擦除 Flash"再烧</b></td></tr>
+  <tr><td>板子频繁卡死、读卡器跟着失效</td><td>后端每 5 秒发 3 条命令把 shell 压垮，卡死时拖垮 USB hub</td><td>改为被动监听板子自己的心跳，不再轮询</td></tr>
+  <tr><td>屏幕白屏</td><td>硬件 SPI 在部分板上初始化失败</td><td>最后确认硬件 SPI 可用，问题在颜色</td></tr>
+  <tr><td>颜色全错（橙→蓝、深色变亮）</td><td>这块 2.4" 屏硬件反色，且 <code>INVON/INVOFF</code> 命令无效</td><td>放弃彩色，改纯黑白界面（反不反色都好看）</td></tr>
+  <tr><td>中文标签乱码</td><td>自带字库只有 38 个汉字</td><td>按相同格式补了 18 个 16px/24px 字模</td></tr>
+  <tr><td>屏幕一直闪</td><td>每 4 秒整屏重绘</td><td>只重画变化的格子（燃气变化 &gt;8 才刷新）</td></tr>
+</table>
+
+<h3>一体机</h3>
+<table>
+  <tr><th>现象</th><th>根因</th><th>解决</th></tr>
+  <tr><td>人脸步骤卡死、CPU 105%</td><td>摄像头管线卡住，接口永不返回，前端无限等待 + 视频流无限重连</td><td>后端画面超时自动重开管线；前端 12 秒超时 + 流 4 秒断开降级</td></tr>
+  <tr><td>屏幕只显示左上角一块</td><td>Chromium 按 2 倍 DPR 渲染，CSS 视口变成 400×240</td><td>强制 <code>--force-device-scale-factor=1</code></td></tr>
+  <tr><td>VNC 里看不到应用</td><td>物理屏跑 Wayland(labwc)，VNC 是另一套 X11 会话</td><td>在 X11 会话里单独开一个窗口；提供 start_both.sh</td></tr>
+</table>
+
+<h2>五、最后一次故障与回退</h2>
+<div class="note bad-note">
+  <b>2026-11-05 深夜：门锁板烧 v59（新增密码错误提示）后，密码和刷卡都开不了门。</b><br>
+  经排查是两个问题叠加：<br>
+  1. 固件凭证槽只有 8 个，测试积累的 11 条订单把它占满，新凭证静默丢弃；<br>
+  2. USB hub 被卡死的门锁板拖累，连累一体机读卡器一起失效。<br>
+  <br>
+  <b>处理：</b>清空数据库订单、清空板上凭证、回退到事件发生前能用的 <code>v58</code> 固件。
+</div>
+<div class="note">
+  <b>教训：</b>不要在"已经能用"的版本上直接改+直接烧；测试流程必须自己收尾清理；
+  每次改动都要保留上一版固件以便回退。
+</div>
+
+<h2>六、当前状态</h2>
+<table>
+  <tr><th>项目</th><th>状态</th></tr>
+  <tr><td>一体机业务流程</td><td class="ok">完整可用（身份→人脸→选房→支付→房卡→下发→完成）</td></tr>
+  <tr><td>退房</td><td class="ok">刷卡退房 / 凭开门码退房</td></tr>
+  <tr><td>门锁板</td><td class="warn">需回退到 v58；v59/v60（错误提示、槽位淘汰）待重新验证</td></tr>
+  <tr><td>家居板</td><td class="ok">v26，中文界面，不闪</td></tr>
+  <tr><td>USB 读卡器</td><td class="bad">硬件不稳定，偶发无响应（会连带 USB hub）</td></tr>
+  <tr><td>人脸比对</td><td class="warn">测试模式自动放行，未做真实比对</td></tr>
+</table>
+
+<h2>七、待办</h2>
+<ul>
+  <li>门锁板：v58 恢复后，只重做"密码错误提示"这一处改动（✕ + 长鸣），先在板上验证再交付</li>
+  <li>门锁板：v60 的"凭证槽满淘汰最旧"需要验证，避免长期使用后被占满</li>
+  <li>读卡器：换 USB 口 / 数据线；确认是否与两块板共用 hub 导致供电不足</li>
+  <li>工程侧：日志轮转、接口鉴权、后端非 root 运行</li>
+  <li>家居板：LCD 若换屏，可恢复彩色配色</li>
+</ul>
+
+<h2>八、常用命令</h2>
+<pre><code># 服务
+sudo systemctl restart zhikong-backend
+
+# 设备状态
+curl -s http://127.0.0.1:8080/api/health | python3 -m json.tool
+curl -s http://127.0.0.1:8080/api/home   | python3 -m json.tool
+
+# 给板子发命令（自动找端口）
+sudo systemctl stop zhikong-backend
+sudo python3 /opt/zhikong/tools/zk_send.py "zk ping"
+sudo python3 /opt/zhikong/tools/zh_send.py "zh env"
+sudo systemctl start zhikong-backend
+
+# 看每个串口在说什么
+sudo python3 /opt/zhikong/tools/raw_listen.py
+
+# 两个屏幕
+bash /opt/zhikong/tools/start_both.sh</code></pre>
+
+<footer>
+  本文档由开发过程整理生成，可作为项目记录分享。<br>
+  生成时间：2026-11-06 · 设备：SpacemiT K1 + 通晓 RK2206 ×2
+</footer>
+
+</div>
+</body>
+</html>
