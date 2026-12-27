@@ -1087,6 +1087,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(dict(snap, ok=False,
                                            msg="门锁凭证撤销失败，已转前台处理"))
                 return self._json(dict(snap or {}, ok=True))
+            if p == "/api/admin/clear-rooms":
+                # 管理员：一键清空所有房间（全部退房 + 门锁凭证作废）
+                try:
+                    return self._json(APP.ctrl.clear_all_rooms())
+                except Exception as e:
+                    return self._json({"ok": False, "msg": str(e)[:120]})
             if p == "/api/back":
                 APP.audio.flush()
                 try:

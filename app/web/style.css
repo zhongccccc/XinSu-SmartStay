@@ -561,3 +561,7 @@ body.admin .admin-badge{
 .vol-slider::-webkit-slider-runnable-track{height:6px; border-radius:3px; background:#2b3e63}
 .vol-slider::-webkit-slider-thumb{-webkit-appearance:none; width:18px; height:18px; margin-top:-6px;
   border-radius:50%; background:#22d3a6; border:2px solid #0b1428}
+
+/* ---------- 管理员：一键清空房间按钮（2026-12-27） ---------- */
+body.admin #btnAdminClear{right:264px;background:linear-gradient(135deg,#ff6a7a,#ff3a5a)}
+body.admin #btnAdminClear:active{transform:scale(.96)}

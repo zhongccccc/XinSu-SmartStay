@@ -1332,6 +1332,47 @@ if (/[?&]cocode=1/.test(location.search)) {
 })();
 
 
+/* ---------- 管理员：一键清空所有房间（2026-12-27） ---------- */
+(function bindAdminClear() {
+  const $id = (x) => document.getElementById(x);
+  const btn = $id('btnAdminClear');
+  const mask = $id('clearRoomsConfirm');
+  if (!btn || !mask) return;
+  const txt = $id('clearRoomsTxt');
+  btn.onclick = () => {
+    if (!document.body.classList.contains('admin')) return;
+    const n = ((STATE && STATE.inhouse) || []).length;
+    if (txt) txt.textContent = n ? ('确定清空所有房间吗？当前在住 ' + n + ' 间')
+                                 : '当前没有在住订单，仍要清空吗？';
+    mask.classList.add('on');
+  };
+  const cancel = $id('clearCancelBtn');
+  if (cancel) cancel.onclick = () => mask.classList.remove('on');
+  const ok = $id('clearOkBtn');
+  if (ok) ok.onclick = async () => {
+    if (ok.disabled) return;
+    ok.disabled = true;
+    const old = ok.textContent;
+    ok.textContent = '清空中…';
+    try {
+      const r = await api('/api/admin/clear-rooms', {});
+      if (r && r.ok === false) {
+        toast('清空未完成：' + ((r.failed && r.failed.length) ? (r.failed.length + ' 间门锁未应答') : (r.msg || '失败')));
+      } else {
+        toast('已清空 ' + ((r && r.count != null) ? r.count : 0) + ' 间房，凭证已作废');
+      }
+      mask.classList.remove('on');
+      try { if (STATE) render(STATE); } catch (_) {}
+      resetRoomGrid();
+    } catch (_) {
+      toast('网络异常，清空失败');
+    } finally {
+      ok.disabled = false;
+      ok.textContent = old;
+    }
+  };
+})();
+
 /* 调试：?cosheet=1 自动打开退房列表 */
 if (/[?&]cosheet=1/.test(location.search)) {
   setTimeout(() => {

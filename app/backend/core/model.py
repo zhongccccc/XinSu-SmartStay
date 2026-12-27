@@ -778,6 +778,86 @@ class Controller:
                           order_id=None, lock_code=None, face=None, phone=None,
                           sms_status=None, lock_ok=None, pending_kind="", pending_room=None)
 
+    def clear_all_rooms(self):
+        """管理员：一键清空所有房间 —— 所有在住 / 待处理订单退房、门锁凭证全部作废，回到待机。"""
+        try:
+            orders = self.db.active_orders()
+        except Exception:
+            orders = []
+        rooms, seen = [], set()
+        for o in orders:
+            r = str(o.get("room") or "").strip()
+            if r and r not in seen:
+                seen.add(r)
+                rooms.append(r)
+
+        # 1) 先让门锁板 revoke all：一次清掉全部凭证（含可能没对上订单的旧凭证）
+        revoked_all, detail = False, ""
+        if hasattr(self.lock, "revoke"):
+            try:
+                revoked_all, detail = self.lock.revoke("all")
+            except Exception as e:
+                detail = str(e)
+
+        cleared, failed = [], []
+        if revoked_all:
+            for o in orders:
+                r = str(o.get("room") or "")
+                try:
+                    self.db.checkout(o["id"])
+                except Exception:
+                    pass
+                if r and r not in cleared:
+                    cleared.append(r)
+                try:
+                    self.db.audit("room_permission", {"action": "revoke", "room": r,
+                                                      "via": "clear_all"})
+                except Exception:
+                    pass
+        else:
+            # 整体撤销没成功（门锁离线 / 超时）：逐间再试；成功关单，失败留 revoke_pending（仍占用）
+            for room in rooms:
+                ok = False
+                try:
+                    ok, _d = self.lock.revoke(room)
+                except Exception:
+                    ok = False
+                if ok:
+                    cleared.append(room)
+                else:
+                    failed.append({"room": room})
+            for o in orders:
+                r = str(o.get("room") or "")
+                try:
+                    if r in cleared:
+                        self.db.checkout(o["id"])
+                        self.db.audit("room_permission", {"action": "revoke", "room": r,
+                                                          "via": "clear_all"})
+                    else:
+                        self.db.update_order(o["id"], status="revoke_pending",
+                                             payload={"revoke": "failed: clear_all"})
+                except Exception:
+                    pass
+
+        try:
+            self.db.audit("admin_clear_rooms", {"rooms": cleared, "failed": failed,
+                                                "revoked_all": bool(revoked_all)})
+        except Exception:
+            pass
+        self._purge_id_photo()
+        snap = self._goto("idle",
+                          "所有房间已清空" if not failed else "部分房间未清空（门锁未应答）",
+                          guest=None, idno=None, room=None, price=0, card_uid=None,
+                          order_id=None, lock_code=None, face=None, phone=None,
+                          sms_status=None, face_review=False, face_info=None,
+                          face_reason="", pending_kind="", pending_room=None,
+                          lock_ok=None, lock_reason="", total=0, stay=None)
+        out = dict(snap or {})
+        out.update({"ok": not failed, "cleared": cleared, "count": len(cleared),
+                    "failed": failed, "remaining": len(failed),
+                    "revoked_all": bool(revoked_all), "detail": str(detail)[:80]})
+        return out
+
     def go_home(self):
         """一键返回首页：任何环节都直接回到待机（不动门锁/订单，仅清本机这次流程的状态）。"""
         with self._lk:

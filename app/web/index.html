@@ -317,6 +317,18 @@
         <button class="ghost" id="coClose">关闭</button>
       </div>
     </div>
+    <!-- 管理员：一键清空所有房间（确认） -->
+    <div class="exitmask" id="clearRoomsConfirm">
+      <div class="pinbox co-box">
+        <div class="pintitle">清空所有房间</div>
+        <div class="co-confirm-txt" id="clearRoomsTxt">确定清空所有房间吗？</div>
+        <div class="co-confirm-sub">所有在住订单将退房，全部开门码 / 房卡立即失效</div>
+        <div class="guide-actions">
+          <button class="ghost" id="clearCancelBtn">取消</button>
+          <button class="cta small" id="clearOkBtn">确认清空</button>
+        </div>
+      </div>
+    </div>
     <!-- 门锁键盘（板端本地校验） -->
     <div class="exitmask" id="pinPad">
       <div class="pinbox">
@@ -336,6 +348,7 @@
     <!-- 管理员模式 -->
     <div class="admin-badge" id="adminBadge">管理员模式 · 点此退出</div>
     <button class="admin-btn" id="btnAdminCheckout">退房管理</button>
+    <button class="admin-btn" id="btnAdminClear">清空房间</button>
 
 
   </main>
