@@ -795,6 +795,11 @@ class RoomVoice:
                 if not (self.asr and self.asr.available()[0]):
                     time.sleep(2)
                     continue
+                # 2026-12-27：没有在住订单 → 不做常驻监听（循环 listen 会一直跑 ASR，占 ~1 核）。
+                # 入住后自动恢复；「按住说话」是独立入口，不受影响。
+                if self.ctrl is not None and not self._bound_room():
+                    time.sleep(1.5)
+                    continue
                 # 播报期间和播报后短暂不收音，否则会听自己的声音
                 # （2026-12-26：2.5s → 1.5s —— 播完太久不听，用户马上喊小芯会漏）
                 if time.time() - self._last_reply_ts < 1.5:

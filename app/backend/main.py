@@ -489,6 +489,75 @@ class App:
         except Exception as e:
             log("[room] 自动监听启动失败: %s" % e)
         threading.Thread(target=self._log_keeper, daemon=True, name="logkeeper").start()
+        # 2026-12-27：身份证读卡器(qemu 模拟) 看门狗
+        try:
+            if CONF.get("idcard", {}).get("watchdog", True):
+                threading.Thread(target=self._idreader_watch, daemon=True,
+                                 name="idreader-watch").start()
+                log("[idcard] 读卡器 CPU 看门狗已启动（>55% 连续 3 次 → 重启 idreader）")
+        except Exception as e:
+            log("[idcard] 读卡器看门狗启动失败: %s" % e)
+
+    @staticmethod
+    def _idreader_cpu_jiffies():
+        """id_reader（qemu 跑 aarch64 厂商读卡服务）的累计 CPU 时间（jiffies）；找不到返回 None。"""
+        try:
+            for p in os.listdir("/proc"):
+                if not p.isdigit():
+                    continue
+                try:
+                    with open("/proc/%s/comm" % p) as f:
+                        if f.read().strip() != "id_reader":
+                            continue
+                    with open("/proc/%s/stat" % p) as f:
+                        s = f.read()
+                    i = s.rfind(")")
+                    fs = s[i + 2:].split()
+                    return int(fs[11]) + int(fs[12])
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return None
+
+    def _idreader_watch(self):
+        """2026-12-27：读卡器常驻 100% CPU = 卡在忙等（正常 ~15%）。
+        连续 3 次采样 >55% 且不在「刷证」步骤 → 重启 idreader 服务（实测能回到 ~15%）。
+        平时不动它，保留「放卡即启动」；重启后冷却 70s（它启动到 7846 就绪要 20~50s）。
+        """
+        hot = 0
+        while True:
+            time.sleep(10)
+            try:
+                step = (self.ctrl.state or {}).get("step") if getattr(self, "ctrl", None) else ""
+                if step == "ident":
+                    hot = 0
+                    continue
+                a = self._idreader_cpu_jiffies()
+                time.sleep(3)
+                b = self._idreader_cpu_jiffies()
+                if a is None or b is None or b < a:
+                    hot = 0
+                    continue
+                pct = (b - a) / 100.0 / 3.0 * 100.0
+                if pct > 55:
+                    hot += 1
+                    log("[idcard] 读卡器 CPU 偏高 %.0f%%（%d/3）" % (pct, hot))
+                    if hot >= 3:
+                        log("[idcard] 读卡器卡在忙等 → 重启 idreader 服务")
+                        try:
+                            subprocess.run(["systemctl", "restart", "idreader"], timeout=40)
+                        except Exception as e:
+                            log("[idcard] 重启 idreader 失败: %s" % e)
+                        hot = 0
+                        time.sleep(70)
+                else:
+                    hot = 0
+            except Exception as e:
+                try:
+                    log("[idcard] 看门狗异常: %s" % e)
+                except Exception:
+                    pass
 
     @staticmethod
     def _log_keeper():
